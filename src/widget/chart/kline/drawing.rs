@@ -520,7 +520,7 @@ impl DrawingView<'_> {
                     if let Some(point) = series.point_at(i) {
                         let t = point.kline.time;
                         if t >= t_start && t <= t_end {
-                            bars.push(point.kline);
+                            bars.push(*point.kline);
                         }
                     }
                 }

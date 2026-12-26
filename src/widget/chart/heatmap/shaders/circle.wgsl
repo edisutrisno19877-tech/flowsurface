@@ -53,6 +53,18 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    let fade = fade_factor(input.chart_x);
-    return vec4<f32>(input.color.rgb * a * fade, input.color.a * a * fade);
+    let is_impact = input.color.a > 0.92;
+    let border_w = select(1.4, 2.3, is_impact);
+    let edge_hi = max(inner, 0.5);
+    let edge_lo = max(edge_hi - border_w, 0.0);
+    let rim = select(smoothstep(edge_lo, edge_hi, d_px), 1.0, r <= 3.0);
+
+    let core_alpha = select(0.46, 0.56, is_impact);
+    let rim_alpha = 0.96;
+    let bright_rgb = min(input.color.rgb * 1.25 + vec3<f32>(0.10), vec3<f32>(1.0));
+    let rim_rgb = select(bright_rgb, vec3<f32>(1.0, 0.84, 0.30), is_impact);
+
+    let out_rgb = mix(input.color.rgb, rim_rgb, rim);
+    let out_a = mix(core_alpha, rim_alpha, rim) * a * fade_factor(input.chart_x);
+    return vec4<f32>(out_rgb * out_a, out_a);
 }

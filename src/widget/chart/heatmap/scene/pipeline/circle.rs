@@ -16,7 +16,8 @@ pub struct CircleInstance {
 impl CircleInstance {
     const R_MIN_PX: f32 = 2.2;
     const R_MAX_PX: f32 = 28.0;
-    const ALPHA: f32 = 0.86;
+    const ALPHA: f32 = 0.84;
+    const IMPACT_ALPHA: f32 = 0.96;
 
     fn radius(bubbles: TradeBubbleConfig, quantity: Qty, max_quantity: Qty) -> f32 {
         match bubbles.mode {
@@ -40,24 +41,58 @@ impl CircleInstance {
         max_trade_qty: Qty,
         bubbles: TradeBubbleConfig,
     ) -> Self {
+        Self::from_trade_with_impact(
+            trade,
+            bucket,
+            ref_bucket,
+            y_px,
+            palette,
+            max_trade_qty,
+            bubbles,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_trade_with_impact(
+        trade: &GroupedTrade,
+        bucket: i64,
+        ref_bucket: i64,
+        y_px: f32,
+        palette: &HeatmapPalette,
+        max_trade_qty: Qty,
+        bubbles: TradeBubbleConfig,
+        wall_impact: bool,
+    ) -> Self {
         let x_bin_rel = (bucket - ref_bucket).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
         let x_frac = 0.0;
 
-        let radius_px = Self::radius(bubbles, trade.qty, max_trade_qty);
+        let base_r = Self::radius(bubbles, trade.qty, max_trade_qty);
+        let radius_px = if wall_impact {
+            (base_r * 1.10).min(Self::R_MAX_PX * 1.15)
+        } else {
+            base_r
+        };
+
+        let alpha = if wall_impact {
+            Self::IMPACT_ALPHA
+        } else {
+            Self::ALPHA
+        };
 
         let rgba = if trade.is_sell {
             [
                 palette.sell_rgb[0],
                 palette.sell_rgb[1],
                 palette.sell_rgb[2],
-                Self::ALPHA,
+                alpha,
             ]
         } else {
             [
                 palette.buy_rgb[0],
                 palette.buy_rgb[1],
                 palette.buy_rgb[2],
-                Self::ALPHA,
+                alpha,
             ]
         };
 

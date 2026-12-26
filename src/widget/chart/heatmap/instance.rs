@@ -58,6 +58,11 @@ impl InstanceBuilder {
         self.volume_profile_scale_max_qty = None;
 
         let bins = PriceBins::new(w, base_price, step, y_anchor);
+        let mut rects: Vec<RectInstance> = Vec::new();
+
+        self.build_depth_profile_rects(w, latest_depth, bins, palette, &mut rects);
+        let prof_end = rects.len() as u32;
+
         let circles = self.build_circles(
             w,
             trades,
@@ -67,11 +72,6 @@ impl InstanceBuilder {
             config,
             market_type,
         );
-
-        let mut rects: Vec<RectInstance> = Vec::new();
-
-        self.build_depth_profile_rects(w, latest_depth, bins, palette, &mut rects);
-        let prof_end = rects.len() as u32;
 
         if show_volume_strip {
             self.build_volume_strip_rects(w, trades, scroll_ref_bucket, palette, &mut rects);
@@ -244,16 +244,50 @@ impl InstanceBuilder {
             return vec![];
         }
 
+        let min_rel_y_bin = bins.index(w.lowest);
+        let max_depth_f = self
+            .depth_profile_scale_max_qty
+            .map(|q| q.to_f64())
+            .filter(|v| *v > 0.0);
+        let max_qty_f = max_qty.to_scale_or_one();
+
         let mut out = Vec::with_capacity(visible.len());
         for (bucket, trade) in visible {
-            out.push(CircleInstance::from_trade(
+            let rel_bin = bins.index(trade.price);
+            let trade_ratio = trade.qty.to_f64() / max_qty_f;
+            let mut hit_wall = trade_ratio >= 0.65;
+
+            if !hit_wall && trade_ratio >= 0.20 {
+                if let Some(max_d) = max_depth_f {
+                    let opposing = if trade.is_sell {
+                        &self.depth_profile_bid_acc
+                    } else {
+                        &self.depth_profile_ask_acc
+                    };
+                    let idx = rel_bin - min_rel_y_bin;
+                    if idx >= 0 && (idx as usize) < opposing.len() {
+                        let lo = idx.saturating_sub(1) as usize;
+                        let hi = ((idx + 1) as usize).min(opposing.len().saturating_sub(1));
+                        let mut local_wall = 0.0_f64;
+                        for q in &opposing[lo..=hi] {
+                            local_wall = local_wall.max(q.to_f64());
+                        }
+                        if local_wall >= max_d * 0.35 {
+                            hit_wall = true;
+                        }
+                    }
+                }
+            }
+
+            out.push(CircleInstance::from_trade_with_impact(
                 trade,
                 bucket,
                 ref_bucket,
-                bins.center(bins.index(trade.price)),
+                bins.center(rel_bin),
                 palette,
                 max_qty,
                 config.trade_bubbles,
+                hit_wall,
             ));
         }
 

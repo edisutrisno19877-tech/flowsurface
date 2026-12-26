@@ -262,10 +262,18 @@ impl BigTradesObject {
                 }
 
                 if is_mega {
+                    let d = radius + 3.5;
+                    let diamond = canvas::Path::new(|builder| {
+                        builder.move_to(Point::new(center.x, center.y - d));
+                        builder.line_to(Point::new(center.x + d, center.y));
+                        builder.line_to(Point::new(center.x, center.y + d));
+                        builder.line_to(Point::new(center.x - d, center.y));
+                        builder.close();
+                    });
                     frame.stroke(
-                        &canvas::Path::circle(center, radius + 3.0),
+                        &diamond,
                         canvas::Stroke::default()
-                            .with_color(color.scale_alpha(0.95))
+                            .with_color(iced::Color::from_rgb(1.0, 0.84, 0.30))
                             .with_width(mega_stroke_width),
                     );
                 }

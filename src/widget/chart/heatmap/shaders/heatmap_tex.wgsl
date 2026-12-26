@@ -29,15 +29,24 @@ fn sample_column(bucket: i32, yi: i32) -> vec4<f32> {
     let xi = (i32(params.heatmap_map.w) + bucket) & mask;
     let qty = vec2<f32>(textureLoad(heatmap_rg, vec2<i32>(xi, yi), 0).xy) * params.heatmap_tex.w;
     let t = saturate(qty / max(params.depth.x, 1e-12));
+    let t_contrast = select(
+        vec2<f32>(0.0),
+        pow(max(t, vec2<f32>(1e-6)), vec2<f32>(1.55)),
+        t > vec2<f32>(0.0),
+    );
     let alpha = select(
         vec2<f32>(0.0),
-        params.depth.y + t * (params.depth.z - params.depth.y),
+        params.depth.y + t_contrast * (params.depth.z - params.depth.y),
         qty > vec2<f32>(0.0),
     );
 
+    let wall_hot = vec3<f32>(1.0, 0.88, 0.42);
+    let bid_col = mix(params.bid_rgb.xyz, wall_hot, smoothstep(0.50, 0.95, t.x) * 0.72);
+    let ask_col = mix(params.ask_rgb.xyz, wall_hot, smoothstep(0.50, 0.95, t.y) * 0.72);
+
     let ask = alpha.y;
     let bid = alpha.x * (1.0 - ask);
-    return vec4<f32>(params.ask_rgb.xyz * ask + params.bid_rgb.xyz * bid, ask + bid);
+    return vec4<f32>(ask_col * ask + bid_col * bid, ask + bid);
 }
 
 @fragment

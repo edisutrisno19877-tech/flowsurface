@@ -265,9 +265,10 @@ impl InstanceBuilder {
                         &self.depth_profile_ask_acc
                     };
                     let idx = rel_bin - min_rel_y_bin;
-                    if idx >= 0 && (idx as usize) < opposing.len() {
-                        let lo = idx.saturating_sub(1) as usize;
-                        let hi = ((idx + 1) as usize).min(opposing.len().saturating_sub(1));
+                    if idx >= 0 && !opposing.is_empty() && (idx as usize) < opposing.len() {
+                        let u = idx as usize;
+                        let lo = u.saturating_sub(1);
+                        let hi = (u + 1).min(opposing.len() - 1);
                         let mut local_wall = 0.0_f64;
                         for q in &opposing[lo..=hi] {
                             local_wall = local_wall.max(q.to_f64());

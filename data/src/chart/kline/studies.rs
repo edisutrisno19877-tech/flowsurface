@@ -3,7 +3,7 @@ pub mod tpo;
 pub mod volume_profile;
 
 pub use big_trades::{
-    BigTradesConfig, DEFAULT_BIG_TRADES_THRESHOLD, MAX_BIG_TRADES_THRESHOLD,
+    BigTradesAutoFilter, BigTradesConfig, DEFAULT_BIG_TRADES_THRESHOLD, MAX_BIG_TRADES_THRESHOLD,
     MIN_BIG_TRADES_THRESHOLD, big_trades_step_count, big_trades_step_for_threshold,
     big_trades_threshold_at_step, big_trades_threshold_label,
 };
@@ -100,6 +100,8 @@ enum PersistedKlineStudy {
     BigTrades {
         #[serde(default = "default_big_trades_threshold")]
         threshold: u64,
+        #[serde(default)]
+        auto_filter: BigTradesAutoFilter,
         #[serde(default = "default_big_trades_radius_scale")]
         radius_scale: Option<i32>,
         #[serde(default = "default_big_trades_buy_color")]
@@ -140,6 +142,8 @@ pub enum KlineStudy {
     BigTrades {
         #[serde(default = "default_big_trades_threshold")]
         threshold: u64,
+        #[serde(default)]
+        auto_filter: BigTradesAutoFilter,
         #[serde(default = "default_big_trades_radius_scale")]
         radius_scale: Option<i32>,
         #[serde(default = "default_big_trades_buy_color")]
@@ -191,12 +195,14 @@ impl<'de> Deserialize<'de> for KlineStudy {
             }),
             PersistedKlineStudy::BigTrades {
                 threshold,
+                auto_filter,
                 radius_scale,
                 buy_color,
                 sell_color,
                 visible,
             } => Ok(Self::BigTrades {
                 threshold: threshold.clamp(MIN_BIG_TRADES_THRESHOLD, MAX_BIG_TRADES_THRESHOLD),
+                auto_filter,
                 radius_scale: radius_scale.map(|scale| scale.clamp(10, 200)),
                 buy_color,
                 sell_color,
@@ -270,6 +276,7 @@ impl KlineStudy {
         },
         Self::BigTrades {
             threshold: DEFAULT_BIG_TRADES_THRESHOLD,
+            auto_filter: BigTradesAutoFilter::Off,
             radius_scale: default_big_trades_radius_scale(),
             buy_color: default_big_trades_buy_color(),
             sell_color: default_big_trades_sell_color(),
@@ -383,12 +390,14 @@ impl KlineStudy {
             },
             Self::BigTrades {
                 threshold,
+                auto_filter,
                 radius_scale,
                 buy_color,
                 sell_color,
                 ..
             } => Self::BigTrades {
                 threshold,
+                auto_filter,
                 radius_scale,
                 buy_color,
                 sell_color,
@@ -467,6 +476,7 @@ impl KlineStudy {
             (
                 Self::BigTrades {
                     threshold,
+                    auto_filter,
                     radius_scale: _,
                     buy_color: _,
                     sell_color: _,
@@ -474,12 +484,14 @@ impl KlineStudy {
                 },
                 Self::BigTrades {
                     threshold: previous_threshold,
+                    auto_filter: previous_auto_filter,
                     radius_scale: _,
                     buy_color: _,
                     sell_color: _,
                     visible: previous_visible,
                 },
-            ) => (threshold, visible) != (previous_threshold, previous_visible),
+            ) => (threshold, auto_filter, visible)
+                != (previous_threshold, previous_auto_filter, previous_visible),
             _ => true,
         }
     }
@@ -640,12 +652,14 @@ impl KlineStudy {
         match self {
             Self::BigTrades {
                 threshold,
+                auto_filter,
                 radius_scale,
                 buy_color,
                 sell_color,
                 ..
             } => Some(BigTradesConfig {
                 threshold,
+                auto_filter,
                 radius_scale,
                 buy_color,
                 sell_color,
@@ -702,13 +716,18 @@ impl Display for KlineStudy {
                     "{source} TPO Profile ({anchor}, {letter_period})"
                 )
             }
-            Self::BigTrades { threshold, .. } => {
-                write!(
+            Self::BigTrades {
+                threshold,
+                auto_filter,
+                ..
+            } => match auto_filter {
+                BigTradesAutoFilter::Off => write!(
                     formatter,
                     "Big Trades ({})",
                     big_trades_threshold_label(*threshold)
-                )
-            }
+                ),
+                mode => write!(formatter, "Big Trades ({})", mode.short_label()),
+            },
         }
     }
 }

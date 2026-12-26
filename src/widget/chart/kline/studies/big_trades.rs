@@ -175,9 +175,27 @@ impl BigTradesObject {
         if groups.is_empty() {
             return;
         }
+
+        let mut groups = groups.into_iter().collect::<Vec<_>>();
+
+        let effective_threshold = if let Some(q) = self.config.auto_filter.quantile() {
+            let mut vals: Vec<f64> = groups.iter().map(|(_, c)| c.notional).collect();
+            vals.sort_unstable_by(f64::total_cmp);
+            let idx = ((vals.len().saturating_sub(1)) as f64 * q).round() as usize;
+            let cutoff = vals[idx.min(vals.len() - 1)].max(50_000.0);
+            groups.retain(|(_, c)| c.notional >= cutoff);
+            cutoff
+        } else {
+            self.config.threshold.max(1) as f64
+        };
+
+        if groups.is_empty() {
+            return;
+        }
+
         let max_notional = groups
-            .values()
-            .map(|cell| cell.notional)
+            .iter()
+            .map(|(_, cell)| cell.notional)
             .fold(0.0_f64, f64::max);
         if max_notional <= 0.0 {
             return;
@@ -187,9 +205,7 @@ impl BigTradesObject {
         let stroke_width = pixels.quantized_stroke_width(1.0).0;
         let sweep_stroke_width = pixels.quantized_stroke_width(2.0).0;
         let mega_stroke_width = pixels.quantized_stroke_width(1.4).0;
-        let threshold = self.config.threshold.max(1) as f64;
 
-        let mut groups = groups.into_iter().collect::<Vec<_>>();
         if groups.len() > MAX_BUBBLES {
             groups.sort_unstable_by(|left, right| right.1.notional.total_cmp(&left.1.notional));
             groups.truncate(MAX_BUBBLES);
@@ -219,7 +235,7 @@ impl BigTradesObject {
 
                 let is_split_sweep =
                     cell.print_count > 1 && cell.max_single_notional < cell.notional * 0.60;
-                let is_mega = cell.notional >= threshold * 3.0;
+                let is_mega = cell.notional >= effective_threshold * 3.0;
 
                 if is_split_sweep {
                     frame.fill(

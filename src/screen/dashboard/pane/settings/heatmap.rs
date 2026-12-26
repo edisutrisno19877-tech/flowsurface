@@ -12,7 +12,37 @@ use data::chart::heatmap::{
     HEATMAP_HISTORY_BUCKETS, ProfileKind, TradeBubbleConfig, TradeBubbleMode,
 };
 use data::layout::pane::VisualConfig;
-use data::util::{format_duration_ms, format_with_commas};
+use data::util::{abbr_large_numbers, format_duration_ms};
+
+const HEATMAP_TRADE_FILTER_STEPS: &[f32] = &[
+    0.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0, 15_000.0, 20_000.0, 25_000.0, 35_000.0, 50_000.0,
+    75_000.0, 100_000.0, 150_000.0, 200_000.0, 250_000.0, 300_000.0, 400_000.0, 500_000.0,
+    750_000.0, 1_000_000.0, 1_500_000.0, 2_000_000.0, 3_000_000.0, 5_000_000.0,
+];
+
+const HEATMAP_ORDER_FILTER_STEPS: &[f32] = &[
+    0.0, 10_000.0, 25_000.0, 50_000.0, 100_000.0, 150_000.0, 200_000.0, 250_000.0, 350_000.0,
+    500_000.0, 750_000.0, 1_000_000.0, 1_500_000.0, 2_000_000.0, 3_000_000.0, 5_000_000.0,
+    7_500_000.0, 10_000_000.0, 15_000_000.0, 20_000_000.0,
+];
+
+fn nearest_filter_step(steps: &[f32], value: f32) -> u32 {
+    steps
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| (**a - value).abs().total_cmp(&(**b - value).abs()))
+        .map(|(i, _)| i as u32)
+        .unwrap_or(0)
+}
+
+fn filter_step_label(steps: &[f32], step: u32) -> String {
+    let val = steps[step.min(steps.len().saturating_sub(1) as u32) as usize];
+    if val <= 0.0 {
+        "$0 (All)".to_string()
+    } else {
+        format!(">${}", abbr_large_numbers(val as f64))
+    }
+}
 use exchange::adapter::Venue;
 use iced::{
     Length,
@@ -30,38 +60,46 @@ pub fn heatmap_shader_cfg_view<'a>(
     distance_input: &'a str,
 ) -> InspectorContent<'a, Message> {
     let trade_size_slider = {
-        let filter = cfg.trade_size_filter;
+        let step_idx = nearest_filter_step(HEATMAP_TRADE_FILTER_STEPS, cfg.trade_size_filter);
+        let max_idx = HEATMAP_TRADE_FILTER_STEPS.len().saturating_sub(1) as u32;
         classic_slider_row(
             Some(text("Trade")),
-            0.0..=50000.0,
-            filter,
-            move |value| Message::VisualConfigChanged {
-                config: VisualConfig::Heatmap(heatmap::Config {
-                    trade_size_filter: value,
-                    ..cfg
-                }),
-                sync_all: false,
+            0..=max_idx,
+            step_idx,
+            move |step| {
+                let value = HEATMAP_TRADE_FILTER_STEPS[step.min(max_idx) as usize];
+                Message::VisualConfigChanged {
+                    config: VisualConfig::Heatmap(heatmap::Config {
+                        trade_size_filter: value,
+                        ..cfg
+                    }),
+                    sync_all: false,
+                }
             },
-            |value| format!(">${}", format_with_commas(*value as f64)),
-            Some(500.0),
+            |step| filter_step_label(HEATMAP_TRADE_FILTER_STEPS, *step),
+            Some(1),
         )
     };
 
     let order_size_slider = {
-        let filter = cfg.order_size_filter;
+        let step_idx = nearest_filter_step(HEATMAP_ORDER_FILTER_STEPS, cfg.order_size_filter);
+        let max_idx = HEATMAP_ORDER_FILTER_STEPS.len().saturating_sub(1) as u32;
         classic_slider_row(
             Some(text("Order")),
-            0.0..=500_000.0,
-            filter,
-            move |value| Message::VisualConfigChanged {
-                config: VisualConfig::Heatmap(heatmap::Config {
-                    order_size_filter: value,
-                    ..cfg
-                }),
-                sync_all: false,
+            0..=max_idx,
+            step_idx,
+            move |step| {
+                let value = HEATMAP_ORDER_FILTER_STEPS[step.min(max_idx) as usize];
+                Message::VisualConfigChanged {
+                    config: VisualConfig::Heatmap(heatmap::Config {
+                        order_size_filter: value,
+                        ..cfg
+                    }),
+                    sync_all: false,
+                }
             },
-            |value| format!(">${}", format_with_commas(*value as f64)),
-            Some(5000.0),
+            |step| filter_step_label(HEATMAP_ORDER_FILTER_STEPS, *step),
+            Some(1),
         )
     };
 

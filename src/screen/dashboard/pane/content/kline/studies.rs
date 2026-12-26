@@ -99,7 +99,7 @@ impl StudyState {
         self.active()
             .filter(|study| study.visible())
             .find_map(|study| study.big_trades())
-            .map(|config| config.threshold)
+            .map(|config| config.effective_cache_threshold())
     }
 
     pub(super) fn profile_kline_timeframe(

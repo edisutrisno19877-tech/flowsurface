@@ -14,9 +14,9 @@ pub struct CircleInstance {
 }
 
 impl CircleInstance {
-    const R_MIN_PX: f32 = 1.5;
-    const R_MAX_PX: f32 = 25.0;
-    const ALPHA: f32 = 0.8;
+    const R_MIN_PX: f32 = 2.2;
+    const R_MAX_PX: f32 = 28.0;
+    const ALPHA: f32 = 0.86;
 
     fn radius(bubbles: TradeBubbleConfig, quantity: Qty, max_quantity: Qty) -> f32 {
         match bubbles.mode {
@@ -24,8 +24,9 @@ impl CircleInstance {
             TradeBubbleMode::ByVolume => {
                 let q = quantity.max(qty::Qty::ZERO).to_f64();
                 let t = (q / max_quantity.to_scale_or_one()).clamp(0.0, 1.0) as f32;
+                let scaled = t.sqrt();
                 let scale = f32::from(bubbles.scale_pct) / 100.0;
-                Self::R_MIN_PX + t * (Self::R_MAX_PX - Self::R_MIN_PX) * scale
+                Self::R_MIN_PX + scaled * (Self::R_MAX_PX - Self::R_MIN_PX) * scale
             }
         }
     }

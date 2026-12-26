@@ -267,6 +267,7 @@ fn big_trades_color_settings<'a>(
 
 fn big_trades_threshold_slider<'a>(
     threshold: u64,
+    auto_filter: data::chart::kline::BigTradesAutoFilter,
     radius_scale: Option<i32>,
     buy_color: ThemeColor,
     sell_color: ThemeColor,
@@ -278,6 +279,7 @@ fn big_trades_threshold_slider<'a>(
         big_trades_step_for_threshold(threshold) as u32,
         move |step| KlineStudy::BigTrades {
             threshold: big_trades_threshold_at_step(step as usize),
+            auto_filter,
             radius_scale,
             buy_color,
             sell_color,
@@ -399,27 +401,38 @@ fn kline_study_config_view<'a>(
         }
         KlineStudy::BigTrades {
             threshold,
+            auto_filter,
             radius_scale,
             buy_color,
             sell_color,
             visible,
         } => {
             let threshold = *threshold;
+            let auto_filter = *auto_filter;
             let radius_scale = *radius_scale;
             let buy_color = *buy_color;
             let sell_color = *sell_color;
             let visible = *visible;
             match tab {
                 inspector::InspectorTab::Inputs => {
-                    let slider = big_trades_threshold_slider(
-                        threshold,
-                        radius_scale,
-                        buy_color,
-                        sell_color,
-                        visible,
-                    );
+                    let mode_picker = pick_list(
+                        &data::chart::kline::BigTradesAutoFilter::ALL[..],
+                        Some(auto_filter),
+                        move |next_mode| KlineStudy::BigTrades {
+                            threshold,
+                            auto_filter: next_mode,
+                            radius_scale,
+                            buy_color,
+                            sell_color,
+                            visible,
+                        },
+                    )
+                    .width(Length::Fill);
+                    let mode_section = study_setting("ATAS Filter Mode", mode_picker);
+
                     let on_radius_change = move |radius_scale| KlineStudy::BigTrades {
                         threshold,
+                        auto_filter,
                         radius_scale,
                         buy_color,
                         sell_color,
@@ -443,9 +456,22 @@ fn kline_study_config_view<'a>(
                     }
                     let radius_section = study_setting("Visualization", radius_controls);
 
-                    column![slider, radius_section]
-                        .spacing(inspector::MODAL_SECTION_SPACING)
-                        .into()
+                    let mut inputs = column![mode_section].spacing(inspector::MODAL_SECTION_SPACING);
+                    if auto_filter == data::chart::kline::BigTradesAutoFilter::Off {
+                        inputs = inputs.push(big_trades_threshold_slider(
+                            threshold,
+                            auto_filter,
+                            radius_scale,
+                            buy_color,
+                            sell_color,
+                            visible,
+                        ));
+                    } else {
+                        inputs = inputs.push(crate::widget::text::body(
+                            "Auto-Filter adapts dynamically to visible session flow (>$50K floor).",
+                        ));
+                    }
+                    inputs.push(radius_section).into()
                 }
                 inspector::InspectorTab::Style => big_trades_color_settings(
                     buy_color,
@@ -453,6 +479,7 @@ fn kline_study_config_view<'a>(
                     theme_accents,
                     move |buy_color, sell_color| KlineStudy::BigTrades {
                         threshold,
+                        auto_filter,
                         radius_scale,
                         buy_color,
                         sell_color,

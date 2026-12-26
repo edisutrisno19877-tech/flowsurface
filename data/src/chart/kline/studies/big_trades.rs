@@ -4,12 +4,57 @@ use exchange::{
     SizeUnit, TickerInfo, Trade, UnixMs,
     unit::{Price, qty::volume_size_unit},
 };
+use serde::{Deserialize, Serialize};
+use std::fmt::{Display, Formatter};
 
 pub const DEFAULT_BIG_TRADES_THRESHOLD: u64 = 250_000;
 pub const MIN_BIG_TRADES_THRESHOLD: u64 = 10_000;
 pub const MAX_BIG_TRADES_THRESHOLD: u64 = 25_000_000;
 pub const DEFAULT_SWEEP_WINDOW_MS: u64 = 150;
+pub const AUTO_FILTER_CAPTURE_FLOOR: u64 = 50_000;
 const BIG_TRADES_MANTISSAS: [u64; 9] = [10, 15, 20, 25, 30, 40, 50, 60, 75];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BigTradesAutoFilter {
+    #[default]
+    Off,
+    Low,
+    Medium,
+    High,
+}
+
+impl BigTradesAutoFilter {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Low, Self::Medium, Self::High];
+
+    pub const fn quantile(self) -> Option<f64> {
+        match self {
+            Self::Off => None,
+            Self::Low => Some(0.75),
+            Self::Medium => Some(0.88),
+            Self::High => Some(0.95),
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Off => "Manual",
+            Self::Low => "Auto: Low",
+            Self::Medium => "Auto: Med",
+            Self::High => "Auto: High",
+        }
+    }
+}
+
+impl Display for BigTradesAutoFilter {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => write!(f, "Manual"),
+            Self::Low => write!(f, "Auto (Low / Sensitive)"),
+            Self::Medium => write!(f, "Auto (Medium / Balanced)"),
+            Self::High => write!(f, "Auto (High / Whales Only)"),
+        }
+    }
+}
 
 const fn big_trades_nice_threshold(step: usize) -> u64 {
     let mut scale = MIN_BIG_TRADES_THRESHOLD / BIG_TRADES_MANTISSAS[0];
@@ -83,9 +128,21 @@ pub fn big_trades_threshold_label(threshold: u64) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BigTradesConfig {
     pub threshold: u64,
+    pub auto_filter: BigTradesAutoFilter,
     pub radius_scale: Option<i32>,
     pub buy_color: ThemeColor,
     pub sell_color: ThemeColor,
+}
+
+impl BigTradesConfig {
+    pub const fn effective_cache_threshold(self) -> u64 {
+        match self.auto_filter {
+            BigTradesAutoFilter::Off => self.threshold,
+            BigTradesAutoFilter::Low
+            | BigTradesAutoFilter::Medium
+            | BigTradesAutoFilter::High => AUTO_FILTER_CAPTURE_FLOOR,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

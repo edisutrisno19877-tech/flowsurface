@@ -26,7 +26,7 @@ fn http_client(
     configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
 ) -> reqwest::Client {
     let builder = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(90))
         .connect_timeout(std::time::Duration::from_secs(10));
 
     exchange::adapter::proxy::try_apply_proxy(configure(builder), proxy_cfg)

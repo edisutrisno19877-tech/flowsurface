@@ -263,6 +263,128 @@ pub struct ProfileDistribution {
     pub price_step: PriceStep,
 }
 
+impl ProfileDistribution {
+    pub fn value_area(&self, value_area_pct: f64) -> Option<(Price, Price)> {
+        if self.levels.is_empty() {
+            return None;
+        }
+        let total_vol: f64 = self.levels.iter().map(|l| l.total_qty().to_f64()).sum();
+        if total_vol <= 0.0 {
+            return None;
+        }
+
+        let poc_idx = self
+            .poc
+            .and_then(|poc| self.levels.iter().position(|l| l.price == poc.price))
+            .or_else(|| {
+                self.levels
+                    .iter()
+                    .enumerate()
+                    .max_by(|(_, a), (_, b)| a.total_qty().cmp(&b.total_qty()))
+                    .map(|(idx, _)| idx)
+            })?;
+
+        let target = total_vol * value_area_pct.clamp(0.10, 0.99);
+        let mut acc = self.levels[poc_idx].total_qty().to_f64();
+        let mut lo = poc_idx;
+        let mut hi = poc_idx;
+        let last = self.levels.len() - 1;
+
+        while acc < target && (lo > 0 || hi < last) {
+            let up_1 = if hi + 1 <= last {
+                self.levels[hi + 1].total_qty().to_f64()
+            } else {
+                0.0
+            };
+            let up_2 = if hi + 2 <= last {
+                self.levels[hi + 2].total_qty().to_f64()
+            } else {
+                0.0
+            };
+            let dn_1 = if lo >= 1 {
+                self.levels[lo - 1].total_qty().to_f64()
+            } else {
+                0.0
+            };
+            let dn_2 = if lo >= 2 {
+                self.levels[lo - 2].total_qty().to_f64()
+            } else {
+                0.0
+            };
+
+            if hi < last && (lo == 0 || (up_1 + up_2) >= (dn_1 + dn_2)) {
+                hi += 1;
+                acc += up_1;
+                if acc < target && hi < last {
+                    hi += 1;
+                    acc += up_2;
+                }
+            } else if lo > 0 {
+                lo -= 1;
+                acc += dn_1;
+                if acc < target && lo > 0 {
+                    lo -= 1;
+                    acc += dn_2;
+                }
+            } else {
+                break;
+            }
+        }
+
+        Some((self.levels[lo].price, self.levels[hi].price))
+    }
+
+    pub fn lvn_zones(&self, max_zones: usize) -> Vec<(Price, Price)> {
+        if self.levels.len() < 5 || max_zones == 0 {
+            return Vec::new();
+        }
+        let max_v = self.max_qty.to_f64();
+        if max_v <= 0.0 {
+            return Vec::new();
+        }
+        let lvn_cap = max_v * 0.28;
+        let wall_min = max_v * 0.42;
+
+        let mut candidates: Vec<(f64, Price, Price)> = Vec::new();
+        let mut i = 1usize;
+        let n = self.levels.len();
+        while i + 1 < n {
+            if self.levels[i].total_qty().to_f64() <= lvn_cap {
+                let start = i;
+                let mut min_v = self.levels[i].total_qty().to_f64();
+                while i + 1 < n && self.levels[i].total_qty().to_f64() <= lvn_cap {
+                    min_v = min_v.min(self.levels[i].total_qty().to_f64());
+                    i += 1;
+                }
+                let end = i - 1;
+                let left_peak = self.levels[start.saturating_sub(4)..start]
+                    .iter()
+                    .map(|l| l.total_qty().to_f64())
+                    .fold(0.0_f64, f64::max);
+                let right_end = (end + 5).min(n);
+                let right_peak = self.levels[(end + 1)..right_end]
+                    .iter()
+                    .map(|l| l.total_qty().to_f64())
+                    .fold(0.0_f64, f64::max);
+
+                if left_peak >= wall_min && right_peak >= wall_min {
+                    let score = left_peak.min(right_peak) - min_v;
+                    candidates.push((score, self.levels[start].price, self.levels[end].price));
+                }
+            } else {
+                i += 1;
+            }
+        }
+
+        candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        candidates
+            .into_iter()
+            .take(max_zones)
+            .map(|(_, lo, hi)| (lo, hi))
+            .collect()
+    }
+}
+
 pub(crate) struct ProfileAccumulator {
     levels: BTreeMap<Price, (Qty, Qty)>,
     max_qty: Qty,

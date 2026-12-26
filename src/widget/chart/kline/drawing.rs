@@ -512,18 +512,33 @@ impl DrawingView<'_> {
                 let t1 = self.drawing_timestamp(start_x)?;
                 let t2 = self.drawing_timestamp(end_x)?;
                 let (t_start, t_end) = if t1 <= t2 { (t1, t2) } else { (t2, t1) };
-                if let Some(dist) = series.trade_price_distribution(t_start, t_end, tick_size) {
-                    return Some(dist);
-                }
+
                 let mut bars = Vec::new();
+                let mut bars_total_vol = 0.0_f64;
                 for i in 0..series.point_count() {
                     if let Some(point) = series.point_at(i) {
                         let t = point.kline.time;
                         if t >= t_start && t <= t_end {
+                            bars_total_vol += point.kline.volume.total().to_f64();
                             bars.push(*point.kline);
                         }
                     }
                 }
+
+                if let Some(dist) = series.trade_price_distribution(t_start, t_end, tick_size) {
+                    let trade_total_vol: f64 = dist
+                        .levels
+                        .iter()
+                        .map(|level| level.total_qty().to_f64())
+                        .sum();
+                    if bars.is_empty()
+                        || bars_total_vol <= 0.0
+                        || trade_total_vol >= bars_total_vol * 0.75
+                    {
+                        return Some(dist);
+                    }
+                }
+
                 data::chart::kline::kline_volume_profile(
                     &bars,
                     t_start,
@@ -586,21 +601,26 @@ impl DrawingView<'_> {
         let distribution = self.resolve_fixed_range_distribution(start.x, end.x);
 
         frame.with_clip(bounds, |frame| {
-            // Subtle selection/range anchor frame
+            // Very faint range frame so candles & histogram remain unobstructed
             if let Some(fill) = style.fill_color {
                 frame.fill_rectangle(
                     Point::new(fill_span.start, fill_top.start),
                     Size::new(fill_span.size, fill_top.size),
-                    iced_color(fill, palette, generated_accents),
+                    iced_color(fill, palette, generated_accents).scale_alpha(0.18),
                 );
             }
+            let subtle_stroke = canvas::Stroke::default()
+                .with_color(
+                    iced_color(style.stroke_color, palette, generated_accents).scale_alpha(0.35),
+                )
+                .with_width(stroke.width);
             for (p0, p1) in [
                 (Point::new(left_stroke, top_stroke), Point::new(right_stroke, top_stroke)),
                 (Point::new(right_stroke, top_stroke), Point::new(right_stroke, bottom_stroke)),
                 (Point::new(right_stroke, bottom_stroke), Point::new(left_stroke, bottom_stroke)),
                 (Point::new(left_stroke, bottom_stroke), Point::new(left_stroke, top_stroke)),
             ] {
-                frame.stroke(&canvas::Path::line(p0, p1), stroke);
+                frame.stroke(&canvas::Path::line(p0, p1), subtle_stroke);
             }
 
             let Some(distribution) = distribution.as_deref() else {
@@ -793,14 +813,17 @@ impl DrawingView<'_> {
                 let show_labels = line_span.size >= 75.0;
                 let label_x = line_span.start + 4.0;
 
+                let poc_y_opt = distribution
+                    .poc
+                    .map(|poc| (poc.price.to_f32_lossy(), map_y(poc.price)))
+                    .filter(|(_, y)| y.is_finite() && *y >= plot_top && *y <= plot_bottom);
+
+                // Draw VAH & VAL lines first
                 if let (Some((val_price, vah_price)), Some((va_top, va_bot))) =
                     (va_prices, va_y_bounds)
                 {
                     let va_h = min_row_height.max(1.2);
-                    for (prefix, price_val, va_y) in [
-                        ("VAH", vah_price.to_f32_lossy(), va_top),
-                        ("VAL", val_price.to_f32_lossy(), va_bot),
-                    ] {
+                    for va_y in [va_top, va_bot] {
                         if va_y >= plot_top && va_y <= plot_bottom {
                             let ys = pixels.snapped_y_span(va_y - va_h * 0.5, va_y + va_h * 0.5);
                             frame.fill_rectangle(
@@ -808,26 +831,11 @@ impl DrawingView<'_> {
                                 Size::new(line_span.size, ys.size),
                                 va_line_color,
                             );
-                            if show_labels {
-                                draw_frvp_price_tag(
-                                    frame,
-                                    label_x,
-                                    va_y,
-                                    format_frvp_price_tag(prefix, price_val),
-                                    va_line_color,
-                                    plot_right,
-                                    plot_top,
-                                    plot_bottom,
-                                );
-                            }
                         }
                     }
-                }
 
-                // 4. POC magenta line + price tag
-                if let Some(poc) = distribution.poc {
-                    let poc_y = map_y(poc.price);
-                    if poc_y.is_finite() && poc_y >= plot_top && poc_y <= plot_bottom {
+                    // Draw POC line
+                    if let Some((_, poc_y)) = poc_y_opt {
                         let poc_h = min_row_height.max(1.6);
                         let ys = pixels.snapped_y_span(poc_y - poc_h * 0.5, poc_y + poc_h * 0.5);
                         frame.fill_rectangle(
@@ -835,18 +843,79 @@ impl DrawingView<'_> {
                             Size::new(line_span.size, ys.size),
                             poc_magenta,
                         );
-                        if show_labels {
+                    }
+
+                    // Draw non-overlapping price tags (FR POC priority, nudge VAH up / VAL down)
+                    if show_labels {
+                        let min_gap = 14.5_f32;
+                        let mut vah_label_y = va_top;
+                        let mut val_label_y = va_bot;
+
+                        if let Some((poc_price, poc_y)) = poc_y_opt {
                             draw_frvp_price_tag(
                                 frame,
                                 label_x,
                                 poc_y,
-                                format_frvp_price_tag("FR POC", poc.price.to_f32_lossy()),
+                                format_frvp_price_tag("FR POC", poc_price),
                                 poc_magenta,
                                 plot_right,
                                 plot_top,
                                 plot_bottom,
                             );
+                            if (poc_y - vah_label_y).abs() < min_gap {
+                                vah_label_y = poc_y - min_gap;
+                            }
+                            if (val_label_y - poc_y).abs() < min_gap {
+                                val_label_y = poc_y + min_gap;
+                            }
+                        } else if (val_label_y - vah_label_y).abs() < min_gap {
+                            val_label_y = vah_label_y + min_gap;
                         }
+
+                        if va_top >= plot_top && va_top <= plot_bottom {
+                            draw_frvp_price_tag(
+                                frame,
+                                label_x,
+                                vah_label_y,
+                                format_frvp_price_tag("VAH", vah_price.to_f32_lossy()),
+                                va_line_color,
+                                plot_right,
+                                plot_top,
+                                plot_bottom,
+                            );
+                        }
+                        if va_bot >= plot_top && va_bot <= plot_bottom {
+                            draw_frvp_price_tag(
+                                frame,
+                                label_x,
+                                val_label_y,
+                                format_frvp_price_tag("VAL", val_price.to_f32_lossy()),
+                                va_line_color,
+                                plot_right,
+                                plot_top,
+                                plot_bottom,
+                            );
+                        }
+                    }
+                } else if let Some((poc_price, poc_y)) = poc_y_opt {
+                    let poc_h = min_row_height.max(1.6);
+                    let ys = pixels.snapped_y_span(poc_y - poc_h * 0.5, poc_y + poc_h * 0.5);
+                    frame.fill_rectangle(
+                        Point::new(line_span.start, ys.start),
+                        Size::new(line_span.size, ys.size),
+                        poc_magenta,
+                    );
+                    if show_labels {
+                        draw_frvp_price_tag(
+                            frame,
+                            label_x,
+                            poc_y,
+                            format_frvp_price_tag("FR POC", poc_price),
+                            poc_magenta,
+                            plot_right,
+                            plot_top,
+                            plot_bottom,
+                        );
                     }
                 }
             }

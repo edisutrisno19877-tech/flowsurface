@@ -132,7 +132,19 @@ impl MarkRenderer<'_> {
                                 palette,
                                 generated_accents,
                             );
-                            frame.fill_rectangle(base_origin, base_size, color.scale_alpha(0.3));
+                            let frame_fill = iced::Color::from_rgba(0.76, 0.80, 0.88, 0.16);
+                            let frame_border = iced::Color::from_rgba(0.84, 0.88, 0.96, 0.58);
+                            frame.fill_rectangle(base_origin, base_size, frame_fill);
+                            if layer_width >= 2.5 {
+                                let bw = pixels.quantized_stroke_width(1.0).0;
+                                frame.stroke_rectangle(
+                                    base_origin,
+                                    base_size,
+                                    canvas::Stroke::default()
+                                        .with_color(frame_border)
+                                        .with_width(bw),
+                                );
+                            }
 
                             if signed_value.abs() > 0.0
                                 && let Some(y_overlay) = self.map_indicator_plot_for_output(
@@ -146,7 +158,7 @@ impl MarkRenderer<'_> {
                                 frame.fill_rectangle(
                                     Point::new(layer_left, overlay.start),
                                     Size::new(layer_width, overlay.size),
-                                    color,
+                                    color.scale_alpha(0.92),
                                 );
                             }
                             if let Some((outline_color, outline_width, outline_style)) =

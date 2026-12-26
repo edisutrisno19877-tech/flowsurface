@@ -16,6 +16,7 @@ use data::config::theme::ACCENT_COUNT;
 use exchange::unit::{PriceStep, Qty};
 use exchange::{TickerInfo, Timeframe, UnixMs};
 use iced::theme::palette::Extended;
+use iced::widget::canvas;
 use iced::{Color, Point, Size};
 use std::collections::BTreeMap;
 use std::{cell::RefCell, sync::Arc};
@@ -23,6 +24,64 @@ use std::{cell::RefCell, sync::Arc};
 const VALUE_AREA_PCT: f64 = 0.70;
 const VOLUME_WIDTH_FRAC: f32 = 0.68;
 const DELTA_WIDTH_FRAC: f32 = 0.32;
+
+fn format_price_tag(prefix: &str, price: f32) -> String {
+    let abs = (price as f64).abs();
+    let raw = if abs >= 1_000.0 {
+        format!("{abs:.1}")
+    } else if abs >= 1.0 {
+        format!("{abs:.2}")
+    } else {
+        format!("{abs:.4}")
+    };
+    let (int_part, frac_part) = raw.split_once('.').unwrap_or((raw.as_str(), ""));
+    let mut with_commas = String::with_capacity(int_part.len() + int_part.len() / 3);
+    for (i, ch) in int_part.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            with_commas.push(',');
+        }
+        with_commas.push(ch);
+    }
+    let int_fmt: String = with_commas.chars().rev().collect();
+    let sign = if price < 0.0 { "-" } else { "" };
+    if frac_part.is_empty() {
+        format!("{prefix} {sign}{int_fmt}")
+    } else {
+        format!("{prefix} {sign}{int_fmt}.{frac_part}")
+    }
+}
+
+fn draw_price_tag(
+    frame: &mut PaintInputs,
+    x: f32,
+    y: f32,
+    label: String,
+    text_color: Color,
+    plot_right: f32,
+    plot_top: f32,
+    plot_bottom: f32,
+) {
+    let font_size = 9.5_f32;
+    let pill_w = label.len() as f32 * 5.8 + 8.0;
+    let pill_h = 13.0_f32;
+    let px = x.min((plot_right - pill_w - 2.0).max(x));
+    let py = (y - pill_h - 1.5).clamp(
+        plot_top + 1.0,
+        (plot_bottom - pill_h - 1.0).max(plot_top + 1.0),
+    );
+    frame.fill_rectangle(
+        Point::new(px, py),
+        Size::new(pill_w, pill_h),
+        Color::from_rgba(0.05, 0.06, 0.09, 0.80),
+    );
+    frame.fill_text(canvas::Text {
+        content: label,
+        position: Point::new(px + 4.0, py + 1.0),
+        color: text_color,
+        size: font_size.into(),
+        ..canvas::Text::default()
+    });
+}
 
 #[derive(Clone, Copy)]
 pub struct ProfileBarSource<'a> {
@@ -369,9 +428,14 @@ impl<'a> VolumeProfileObject<'a> {
                 }
             }
 
-            if let Some((va_top, va_bot)) = va_y_bounds {
+            if let (Some((val_price, vah_price)), Some((va_top, va_bot))) = (va_prices, va_y_bounds) {
                 let va_h = min_row_height.max(1.2);
-                for va_y in [va_top, va_bot] {
+                let show_labels = line_span.size >= 85.0;
+                let label_x = line_span.start + 4.0;
+                for (prefix, price_val, va_y) in [
+                    ("VAH", vah_price.to_f32_lossy(), va_top),
+                    ("VAL", val_price.to_f32_lossy(), va_bot),
+                ] {
                     if va_y >= plot_top && va_y <= plot_bottom {
                         let ys = pixels.snapped_y_span(va_y - va_h * 0.5, va_y + va_h * 0.5);
                         frame.fill_rectangle(
@@ -379,6 +443,18 @@ impl<'a> VolumeProfileObject<'a> {
                             Size::new(line_span.size, ys.size),
                             va_line_color,
                         );
+                        if show_labels {
+                            draw_price_tag(
+                                frame,
+                                label_x,
+                                va_y,
+                                format_price_tag(prefix, price_val),
+                                va_line_color,
+                                plot.x + plot.width,
+                                plot_top,
+                                plot_bottom,
+                            );
+                        }
                     }
                 }
             }
@@ -438,6 +514,22 @@ impl<'a> VolumeProfileObject<'a> {
             Size::new(line.size, line_span.size),
             poc_color,
         );
+        if line.size >= 85.0 {
+            let poc_prefix = match poc.status {
+                NPoc::Naked => "NPOC",
+                _ => "POC",
+            };
+            draw_price_tag(
+                frame,
+                line.start + 4.0,
+                poc_y,
+                format_price_tag(poc_prefix, poc.price.to_f32_lossy()),
+                poc_color,
+                plot.x + plot.width,
+                plot_top,
+                plot_bottom,
+            );
+        }
     }
 
     fn fill_volume_profile_overlay(

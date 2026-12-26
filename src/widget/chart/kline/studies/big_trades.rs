@@ -287,6 +287,29 @@ impl BigTradesObject {
                             .with_width(stroke_width),
                     );
                 }
+
+                if radius >= 12.5 {
+                    let label = data::util::abbr_large_numbers(cell.notional);
+                    let font_size = if radius >= 20.0 { 10.5_f32 } else { 9.0_f32 };
+                    let est_w = label.len() as f32 * (font_size * 0.60);
+                    let est_h = font_size + 2.0;
+                    let tx = center.x - est_w * 0.5;
+                    let ty = center.y - est_h * 0.5;
+                    frame.fill_text(canvas::Text {
+                        content: label.clone(),
+                        position: Point::new(tx + 0.8, ty + 0.8),
+                        color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.80),
+                        size: font_size.into(),
+                        ..canvas::Text::default()
+                    });
+                    frame.fill_text(canvas::Text {
+                        content: label,
+                        position: Point::new(tx, ty),
+                        color: iced::Color::WHITE,
+                        size: font_size.into(),
+                        ..canvas::Text::default()
+                    });
+                }
             }
         });
     }

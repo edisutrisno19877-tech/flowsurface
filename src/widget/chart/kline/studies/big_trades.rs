@@ -15,13 +15,15 @@ use iced::widget::canvas;
 const MAX_BUBBLES: usize = 2_048;
 const MIN_ROW_PX: f32 = 16.0;
 const MIN_COLUMN_PX: f32 = 16.0;
-const MAX_RADIUS_PX: f32 = 24.0;
-const MIN_RADIUS_PX: f32 = 3.0;
+const MAX_RADIUS_PX: f32 = 30.0;
+const MIN_RADIUS_PX: f32 = 3.5;
 
 #[derive(Default)]
 struct Cell {
     notional: f64,
     count: u32,
+    print_count: u32,
+    max_single_notional: f64,
     anchor: Option<(BigTradeEntry, i64)>,
 }
 
@@ -29,6 +31,8 @@ impl Cell {
     fn add(&mut self, entry: BigTradeEntry, x_unit: i64) {
         self.notional += entry.notional;
         self.count = self.count.saturating_add(1);
+        self.print_count = self.print_count.saturating_add(entry.print_count.max(1));
+        self.max_single_notional = self.max_single_notional.max(entry.max_single_notional);
         if self
             .anchor
             .is_none_or(|(anchor, _)| entry.notional > anchor.notional)
@@ -91,8 +95,8 @@ impl BigTradesObject {
             .unwrap_or(tick_size);
         let cell_width_px = bar_spacing * col_merge as f32;
         let cell_height_px = row_height(scene, low, row_step, anchor);
-        let max_radius = (0.25 * cell_width_px)
-            .min(0.5 * cell_height_px)
+        let max_radius = (0.28 * cell_width_px)
+            .min(0.55 * cell_height_px)
             .clamp(MIN_RADIUS_PX, MAX_RADIUS_PX);
         let static_radius = (0.5 * row_height(scene, low, tick_size, anchor)).max(MIN_RADIUS_PX);
 
@@ -181,6 +185,9 @@ impl BigTradesObject {
         let buy_color = resolve_theme_color(self.config.buy_color, palette, generated_accents);
         let sell_color = resolve_theme_color(self.config.sell_color, palette, generated_accents);
         let stroke_width = pixels.quantized_stroke_width(1.0).0;
+        let sweep_stroke_width = pixels.quantized_stroke_width(2.0).0;
+        let mega_stroke_width = pixels.quantized_stroke_width(1.4).0;
+        let threshold = self.config.threshold.max(1) as f64;
 
         let mut groups = groups.into_iter().collect::<Vec<_>>();
         if groups.len() > MAX_BUBBLES {
@@ -202,22 +209,57 @@ impl BigTradesObject {
                 let y = y.clamp(plot.y, plot.y + plot.height);
                 let radius = if let Some(scale) = self.config.radius_scale {
                     let normalized = (cell.notional / max_notional).sqrt().clamp(0.0, 1.0) as f32;
-                    max_radius * (0.4 + 0.6 * normalized) * (scale.clamp(10, 200) as f32 / 100.0)
+                    max_radius * (0.38 + 0.62 * normalized) * (scale.clamp(10, 200) as f32 / 100.0)
                 } else {
                     static_radius
                 };
                 let side_offset = if is_sell { -radius } else { radius };
                 let center = Point::new(x + side_offset, y);
                 let color = if is_sell { sell_color } else { buy_color };
-                frame.fill(
-                    &canvas::Path::circle(center, radius),
-                    color.scale_alpha(0.8),
-                );
-                for ring in 1..cell.count.min(3) {
+
+                let is_split_sweep =
+                    cell.print_count > 1 && cell.max_single_notional < cell.notional * 0.60;
+                let is_mega = cell.notional >= threshold * 3.0;
+
+                if is_split_sweep {
+                    frame.fill(
+                        &canvas::Path::circle(center, radius),
+                        color.scale_alpha(0.18),
+                    );
                     frame.stroke(
-                        &canvas::Path::circle(center, radius + 2.0 * ring as f32),
+                        &canvas::Path::circle(center, radius),
+                        canvas::Stroke::default()
+                            .with_color(color.scale_alpha(0.95))
+                            .with_width(sweep_stroke_width),
+                    );
+                } else {
+                    frame.fill(
+                        &canvas::Path::circle(center, radius),
+                        color.scale_alpha(0.76),
+                    );
+                    frame.stroke(
+                        &canvas::Path::circle(center, radius),
                         canvas::Stroke::default()
                             .with_color(color)
+                            .with_width(stroke_width),
+                    );
+                }
+
+                if is_mega {
+                    frame.stroke(
+                        &canvas::Path::circle(center, radius + 3.0),
+                        canvas::Stroke::default()
+                            .with_color(color.scale_alpha(0.95))
+                            .with_width(mega_stroke_width),
+                    );
+                }
+
+                let ring_base = if is_mega { radius + 3.0 } else { radius };
+                for ring in 1..cell.count.min(3) {
+                    frame.stroke(
+                        &canvas::Path::circle(center, ring_base + 2.0 * ring as f32),
+                        canvas::Stroke::default()
+                            .with_color(color.scale_alpha(0.75))
                             .with_width(stroke_width),
                     );
                 }

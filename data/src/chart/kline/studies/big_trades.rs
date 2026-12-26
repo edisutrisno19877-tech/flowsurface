@@ -5,9 +5,10 @@ use exchange::{
     unit::{Price, qty::volume_size_unit},
 };
 
-pub const DEFAULT_BIG_TRADES_THRESHOLD: u64 = 2_500_000;
+pub const DEFAULT_BIG_TRADES_THRESHOLD: u64 = 250_000;
 pub const MIN_BIG_TRADES_THRESHOLD: u64 = 10_000;
 pub const MAX_BIG_TRADES_THRESHOLD: u64 = 25_000_000;
+pub const DEFAULT_SWEEP_WINDOW_MS: u64 = 150;
 const BIG_TRADES_MANTISSAS: [u64; 9] = [10, 15, 20, 25, 30, 40, 50, 60, 75];
 
 const fn big_trades_nice_threshold(step: usize) -> u64 {
@@ -94,11 +95,28 @@ pub struct BigTradeEntry {
     pub price: Price,
     pub notional: f64,
     pub is_sell: bool,
+    pub print_count: u32,
+    pub max_single_notional: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingSweep {
+    start_index: usize,
+    start_time: UnixMs,
+    last_time: UnixMs,
+    anchor_price: Price,
+    notional: f64,
+    max_single_notional: f64,
+    print_count: u32,
+    is_sell: bool,
+    emitted_idx: Option<usize>,
 }
 
 pub(crate) struct BigTradesCache {
     threshold: u64,
+    sweep_window_ms: u64,
     entries: Vec<BigTradeEntry>,
+    pending: Option<PendingSweep>,
     consumed: usize,
 }
 
@@ -106,7 +124,9 @@ impl BigTradesCache {
     pub(crate) fn new_empty(threshold: u64) -> Self {
         Self {
             threshold,
+            sweep_window_ms: DEFAULT_SWEEP_WINDOW_MS,
             entries: Vec::new(),
+            pending: None,
             consumed: 0,
         }
     }
@@ -133,30 +153,94 @@ impl BigTradesCache {
         let size_in_quote_ccy = volume_size_unit() == SizeUnit::Quote;
         let market_type = ticker_info.market_type();
         let threshold = self.threshold as f64;
-        self.entries
-            .extend(trades.iter().enumerate().filter_map(|(offset, trade)| {
-                let notional =
-                    market_type.qty_in_quote_value(trade.qty, trade.price, size_in_quote_ccy);
-                (notional >= threshold).then_some(BigTradeEntry {
-                    index: start + offset,
-                    time: trade.time,
-                    price: trade.price,
+        let window_ms = self.sweep_window_ms;
+
+        for (offset, trade) in trades.iter().enumerate() {
+            let notional =
+                market_type.qty_in_quote_value(trade.qty, trade.price, size_in_quote_ccy);
+            if notional <= 0.0 || !notional.is_finite() {
+                continue;
+            }
+            let trade_index = start + offset;
+
+            let can_merge = self.pending.is_some_and(|p| {
+                window_ms > 0
+                    && p.is_sell == trade.is_sell
+                    && trade.time >= p.last_time
+                    && trade.time.saturating_sub(window_ms) <= p.start_time
+            });
+
+            if can_merge {
+                if let Some(p) = self.pending.as_mut() {
+                    p.last_time = trade.time;
+                    p.notional += notional;
+                    p.print_count = p.print_count.saturating_add(1);
+                    if notional >= p.max_single_notional {
+                        p.max_single_notional = notional;
+                        p.anchor_price = trade.price;
+                    }
+                    if p.notional >= threshold {
+                        let updated = BigTradeEntry {
+                            index: p.start_index,
+                            time: p.start_time,
+                            price: p.anchor_price,
+                            notional: p.notional,
+                            is_sell: p.is_sell,
+                            print_count: p.print_count,
+                            max_single_notional: p.max_single_notional,
+                        };
+                        if let Some(slot) = p.emitted_idx.and_then(|idx| self.entries.get_mut(idx)) {
+                            *slot = updated;
+                        } else {
+                            let idx = self.entries.len();
+                            self.entries.push(updated);
+                            p.emitted_idx = Some(idx);
+                        }
+                    }
+                }
+            } else {
+                let mut p = PendingSweep {
+                    start_index: trade_index,
+                    start_time: trade.time,
+                    last_time: trade.time,
+                    anchor_price: trade.price,
                     notional,
+                    max_single_notional: notional,
+                    print_count: 1,
                     is_sell: trade.is_sell,
-                })
-            }));
+                    emitted_idx: None,
+                };
+                if p.notional >= threshold {
+                    let idx = self.entries.len();
+                    self.entries.push(BigTradeEntry {
+                        index: p.start_index,
+                        time: p.start_time,
+                        price: p.anchor_price,
+                        notional: p.notional,
+                        is_sell: p.is_sell,
+                        print_count: p.print_count,
+                        max_single_notional: p.max_single_notional,
+                    });
+                    p.emitted_idx = Some(idx);
+                }
+                self.pending = Some(p);
+            }
+        }
+
         if basis.is_time()
             && !self.entries[previous_len.saturating_sub(1)..]
                 .is_sorted_by_key(|entry| (entry.time, entry.index))
         {
             self.entries
                 .sort_unstable_by_key(|entry| (entry.time, entry.index));
+            self.pending = None;
         }
         self.consumed += trades.len();
     }
 
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.pending = None;
         self.consumed = 0;
     }
 }

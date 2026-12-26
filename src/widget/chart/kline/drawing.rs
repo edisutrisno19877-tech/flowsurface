@@ -80,6 +80,64 @@ fn intersect_bounds(a: Rectangle, b: Rectangle) -> Option<Rectangle> {
     })
 }
 
+fn format_frvp_price_tag(prefix: &str, price: f32) -> String {
+    let abs = (price as f64).abs();
+    let raw = if abs >= 1_000.0 {
+        format!("{abs:.1}")
+    } else if abs >= 1.0 {
+        format!("{abs:.2}")
+    } else {
+        format!("{abs:.4}")
+    };
+    let (int_part, frac_part) = raw.split_once('.').unwrap_or((raw.as_str(), ""));
+    let mut with_commas = String::with_capacity(int_part.len() + int_part.len() / 3);
+    for (i, ch) in int_part.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            with_commas.push(',');
+        }
+        with_commas.push(ch);
+    }
+    let int_fmt: String = with_commas.chars().rev().collect();
+    let sign = if price < 0.0 { "-" } else { "" };
+    if frac_part.is_empty() {
+        format!("{prefix} {sign}{int_fmt}")
+    } else {
+        format!("{prefix} {sign}{int_fmt}.{frac_part}")
+    }
+}
+
+fn draw_frvp_price_tag(
+    frame: &mut PaintInputs,
+    x: f32,
+    y: f32,
+    label: String,
+    text_color: iced::Color,
+    plot_right: f32,
+    plot_top: f32,
+    plot_bottom: f32,
+) {
+    let font_size = 9.5_f32;
+    let pill_w = label.len() as f32 * 5.8 + 8.0;
+    let pill_h = 13.0_f32;
+    let px = x.min((plot_right - pill_w - 2.0).max(x));
+    let py = (y - pill_h - 1.5).clamp(
+        plot_top + 1.0,
+        (plot_bottom - pill_h - 1.0).max(plot_top + 1.0),
+    );
+    frame.fill_rectangle(
+        Point::new(px, py),
+        Size::new(pill_w, pill_h),
+        iced::Color::from_rgba(0.05, 0.06, 0.09, 0.82),
+    );
+    frame.fill_text(canvas::Text {
+        content: label,
+        position: Point::new(px + 4.0, py + 1.0),
+        color: text_color,
+        size: font_size.into(),
+        ..canvas::Text::default()
+    });
+}
+
 fn nearest_y_unit(target: YUnit, candidates: impl IntoIterator<Item = YUnit>) -> Option<YUnit> {
     candidates
         .into_iter()
@@ -412,6 +470,389 @@ impl DrawingView<'_> {
         Some((origin, size, clip_bounds, visible_bounds))
     }
 
+    fn drawing_fixed_range_geometry(
+        &self,
+        start: DrawingAnchor,
+        end: DrawingAnchor,
+        extend_right: bool,
+    ) -> Option<(f32, f32, f32, f32, f32, Rectangle)> {
+        if start.panel_id != end.panel_id {
+            return None;
+        }
+        let clip_bounds = self.drawing_object_clip_bounds(start.panel_id)?;
+        let start_point = self.anchor_to_overlay_point(start)?;
+        let end_point = self.anchor_to_overlay_point(end)?;
+
+        let range_left = start_point.x.min(end_point.x);
+        let range_right = start_point.x.max(end_point.x);
+        let zone_right = if extend_right {
+            clip_bounds.x + clip_bounds.width
+        } else {
+            range_right
+        };
+        let top = start_point.y.min(end_point.y);
+        let bottom = start_point.y.max(end_point.y);
+
+        if zone_right < clip_bounds.x || range_left > clip_bounds.x + clip_bounds.width {
+            return None;
+        }
+
+        Some((range_left, range_right, zone_right, top, bottom, clip_bounds))
+    }
+
+    fn resolve_fixed_range_distribution(
+        &self,
+        start_x: DrawingX,
+        end_x: DrawingX,
+    ) -> Option<std::sync::Arc<data::chart::kline::ProfileDistribution>> {
+        let series = self.context.coordinates.series.first()?;
+        let tick_size = series.tick_size();
+        match self.context.coordinates.basis {
+            data::chart::Basis::Time(_) => {
+                let t1 = self.drawing_timestamp(start_x)?;
+                let t2 = self.drawing_timestamp(end_x)?;
+                let (t_start, t_end) = if t1 <= t2 { (t1, t2) } else { (t2, t1) };
+                if let Some(dist) = series.trade_price_distribution(t_start, t_end, tick_size) {
+                    return Some(dist);
+                }
+                let mut bars = Vec::new();
+                for i in 0..series.point_count() {
+                    if let Some(point) = series.point_at(i) {
+                        let t = point.kline.time;
+                        if t >= t_start && t <= t_end {
+                            bars.push(point.kline);
+                        }
+                    }
+                }
+                data::chart::kline::kline_volume_profile(
+                    &bars,
+                    t_start,
+                    t_end.saturating_add(1),
+                    tick_size,
+                )
+                .map(std::sync::Arc::new)
+            }
+            data::chart::Basis::Tick(interval) => {
+                let p1 = start_x.tick_bar_position(interval.0 as u64)?;
+                let p2 = end_x.tick_bar_position(interval.0 as u64)?;
+                let i1 = p1.max(0.0).floor() as u64;
+                let i2 = p2.max(0.0).floor() as u64;
+                let (lo, hi) = if i1 <= i2 { (i1, i2) } else { (i2, i1) };
+                series.trade_price_distribution(UnixMs::new(lo), UnixMs::new(hi), tick_size)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_fixed_range_profile(
+        &self,
+        frame: &mut PaintInputs,
+        start: DrawingAnchor,
+        end: DrawingAnchor,
+        extend_right: bool,
+        style: DrawingStyle,
+        stroke: canvas::Stroke<'_>,
+        stroke_width_phys: i32,
+        palette: &Extended,
+        generated_accents: &[iced::Color; ACCENT_COUNT],
+        pixels: PixelGeometry,
+    ) {
+        let Some((range_left, range_right, zone_right, top, bottom, bounds)) =
+            self.drawing_fixed_range_geometry(start, end, extend_right)
+        else {
+            return;
+        };
+
+        let scene = self.context.scene;
+        let anchor = scene
+            .primary
+            .series_percent_anchors
+            .first()
+            .copied()
+            .flatten();
+        let y_offset = scene.layout.regions.plot.y;
+        let min_row_height = pixels.logical_width_from_physical(1);
+        let plot_top = bounds.y;
+        let plot_bottom = bounds.y + bounds.height;
+        let plot_right = bounds.x + bounds.width;
+
+        let fill_span = pixels.snapped_x_span(range_left, range_right.max(range_left + 1.0));
+        let fill_top = pixels.snapped_y_span(top, bottom.max(top + 1.0));
+        let left_stroke = pixels.snap_stroke_center_x(range_left, stroke_width_phys);
+        let right_stroke = pixels.snap_stroke_center_x(range_right, stroke_width_phys);
+        let top_stroke = pixels.snap_stroke_center_y(top, stroke_width_phys);
+        let bottom_stroke = pixels.snap_stroke_center_y(bottom, stroke_width_phys);
+
+        let distribution = self.resolve_fixed_range_distribution(start.x, end.x);
+
+        frame.with_clip(bounds, |frame| {
+            // Subtle selection/range anchor frame
+            if let Some(fill) = style.fill_color {
+                frame.fill_rectangle(
+                    Point::new(fill_span.start, fill_top.start),
+                    Size::new(fill_span.size, fill_top.size),
+                    iced_color(fill, palette, generated_accents),
+                );
+            }
+            for (p0, p1) in [
+                (Point::new(left_stroke, top_stroke), Point::new(right_stroke, top_stroke)),
+                (Point::new(right_stroke, top_stroke), Point::new(right_stroke, bottom_stroke)),
+                (Point::new(right_stroke, bottom_stroke), Point::new(left_stroke, bottom_stroke)),
+                (Point::new(left_stroke, bottom_stroke), Point::new(left_stroke, top_stroke)),
+            ] {
+                frame.stroke(&canvas::Path::line(p0, p1), stroke);
+            }
+
+            let Some(distribution) = distribution.as_deref() else {
+                return;
+            };
+            let max_qty = distribution.max_qty.to_f64();
+            if max_qty <= 0.0 || distribution.levels.is_empty() {
+                return;
+            }
+            let tick_size = distribution.price_step;
+
+            // DeepCharts Mirrored Volume + Delta palette
+            let va_orange = iced::Color::from_rgba(1.0, 0.54, 0.14, 0.78);
+            let tail_yellow = iced::Color::from_rgba(0.95, 0.79, 0.22, 0.62);
+            let delta_pos_cyan = iced::Color::from_rgba(0.16, 0.72, 1.0, 0.85);
+            let delta_neg_purple = iced::Color::from_rgba(0.66, 0.34, 0.98, 0.85);
+            let poc_magenta = iced::Color::from_rgba(0.98, 0.22, 0.74, 0.95);
+            let va_line_color = iced::Color::from_rgba(1.0, 0.76, 0.24, 0.80);
+            let frame_line_color = iced::Color::from_rgba(0.72, 0.78, 0.88, 0.38);
+            let lvn_fill_color = iced::Color::from_rgba(0.86, 0.78, 0.24, 0.14);
+            let lvn_border_color = iced::Color::from_rgba(0.95, 0.86, 0.34, 0.42);
+
+            let range_w = (range_right - range_left).max(1.0);
+            let profile_width = (range_w * 0.46).clamp(16.0, 240.0).min(range_w);
+            let delta_max_w = (profile_width * 0.32).max(min_row_height);
+            let vol_max_w = (profile_width * 0.68).max(min_row_height);
+            let spine_x = range_left + delta_max_w;
+
+            let map_y = |price: exchange::unit::Price| -> f32 {
+                y_offset + scene.map_primary_plot_with_anchor_f32(price.to_f32_lossy(), anchor)
+            };
+
+            let va_prices = distribution.value_area(0.70);
+            let va_y_bounds = va_prices.and_then(|(val, vah)| {
+                let y_val = map_y(val);
+                let y_vah = map_y(vah);
+                (y_val.is_finite() && y_vah.is_finite())
+                    .then(|| (y_val.min(y_vah), y_val.max(y_vah)))
+            });
+
+            // 1. LVN reaction band
+            if let Some(zone_span) = pixels.positive_x_span(spine_x, zone_right.min(plot_right)) {
+                for (lvn_lo, lvn_hi) in distribution.lvn_zones(1) {
+                    let y1 = map_y(lvn_lo);
+                    let y2 = map_y(lvn_hi);
+                    if !y1.is_finite() || !y2.is_finite() {
+                        continue;
+                    }
+                    let pad = (super::footprint::row_height(scene, lvn_lo, tick_size, anchor).abs()
+                        * 0.5)
+                        .max(min_row_height);
+                    let z_top = (y1.min(y2) - pad).clamp(plot_top, plot_bottom);
+                    let z_bot = (y1.max(y2) + pad).clamp(plot_top, plot_bottom);
+                    if z_bot - z_top >= min_row_height {
+                        let y_span = pixels.snapped_y_span(z_top, z_bot);
+                        frame.fill_rectangle(
+                            Point::new(zone_span.start, y_span.start),
+                            Size::new(zone_span.size, y_span.size),
+                            lvn_fill_color,
+                        );
+                        let bh = min_row_height.max(1.0);
+                        frame.fill_rectangle(
+                            Point::new(zone_span.start, y_span.start),
+                            Size::new(zone_span.size, bh),
+                            lvn_border_color,
+                        );
+                        frame.fill_rectangle(
+                            Point::new(
+                                zone_span.start,
+                                (y_span.start + y_span.size - bh).max(y_span.start),
+                            ),
+                            Size::new(zone_span.size, bh),
+                            lvn_border_color,
+                        );
+                    }
+                }
+            }
+
+            // 2. Mirrored Volume + Delta bars
+            if range_left < plot_right && range_left + profile_width > bounds.x {
+                let rows = super::footprint::coalesce_price_rows(scene, tick_size, anchor, pixels)
+                    .then(|| {
+                        let mut rows = super::footprint::PixelRows::new(bounds, pixels);
+                        for level in &distribution.levels {
+                            rows.add(map_y(level.price), level.positive_qty, level.negative_qty);
+                        }
+                        rows
+                    });
+
+                let mut row_items: Vec<(f32, f32, exchange::unit::Qty, exchange::unit::Qty)> =
+                    Vec::new();
+                let mut eff_max_qty = rows.as_ref().map_or(max_qty, |rows| {
+                    let coalesced = rows
+                        .max_qty(data::chart::kline::footprint::ClusterKind::VolumeProfile)
+                        .to_f64();
+                    if coalesced > 0.0 { coalesced } else { max_qty }
+                });
+                let mut max_abs_delta = 0.0_f64;
+
+                if let Some(rows) = rows {
+                    for (y, positive, negative) in rows.rows() {
+                        let total = (positive + negative).to_f64();
+                        let abs_d = (positive.to_f64() - negative.to_f64()).abs();
+                        eff_max_qty = eff_max_qty.max(total);
+                        max_abs_delta = max_abs_delta.max(abs_d);
+                        row_items.push((y, rows.bucket_height, positive, negative));
+                    }
+                } else {
+                    for level in &distribution.levels {
+                        let y = map_y(level.price);
+                        let h = super::footprint::row_height(scene, level.price, tick_size, anchor);
+                        let abs_d = (level.positive_qty.to_f64() - level.negative_qty.to_f64()).abs();
+                        max_abs_delta = max_abs_delta.max(abs_d);
+                        row_items.push((y, h, level.positive_qty, level.negative_qty));
+                    }
+                }
+
+                let mut min_bar_y = f32::INFINITY;
+                let mut max_bar_y = f32::NEG_INFINITY;
+
+                for (y, raw_h, positive, negative) in row_items {
+                    let row_height = raw_h.abs().max(min_row_height);
+                    let row_top = y - row_height * 0.5;
+                    let row_bottom = row_top + row_height;
+                    if !y.is_finite() || row_bottom < plot_top || row_top > plot_bottom {
+                        continue;
+                    }
+                    let total_qty = (positive + negative).to_f64();
+                    if total_qty <= 0.0 {
+                        continue;
+                    }
+
+                    min_bar_y = min_bar_y.min(row_top.max(plot_top));
+                    max_bar_y = max_bar_y.max(row_bottom.min(plot_bottom));
+
+                    let row_span = pixels.snapped_y_span(
+                        row_top,
+                        row_top + (row_height - min_row_height).max(min_row_height),
+                    );
+                    let in_va = va_y_bounds.is_none_or(|(va_top, va_bot)| {
+                        y >= va_top - row_height * 0.5 && y <= va_bot + row_height * 0.5
+                    });
+                    let vol_color = if in_va { va_orange } else { tail_yellow };
+
+                    let vol_w = vol_max_w * (total_qty / eff_max_qty).clamp(0.0, 1.0) as f32;
+                    if vol_w > 0.0 {
+                        let v_span = pixels.snapped_x_span(spine_x, spine_x + vol_w);
+                        frame.fill_rectangle(
+                            Point::new(v_span.start, row_span.start),
+                            Size::new(v_span.size, row_span.size),
+                            vol_color,
+                        );
+                    }
+
+                    if max_abs_delta > 0.0 {
+                        let net_delta = positive.to_f64() - negative.to_f64();
+                        let delta_w =
+                            delta_max_w * (net_delta.abs() / max_abs_delta).clamp(0.0, 1.0) as f32;
+                        if delta_w >= min_row_height {
+                            let d_color = if net_delta >= 0.0 {
+                                delta_pos_cyan
+                            } else {
+                                delta_neg_purple
+                            };
+                            let d_span = pixels.snapped_x_span(spine_x - delta_w, spine_x);
+                            frame.fill_rectangle(
+                                Point::new(d_span.start, row_span.start),
+                                Size::new(d_span.size, row_span.size),
+                                d_color,
+                            );
+                        }
+                    }
+                }
+
+                if min_bar_y.is_finite() && max_bar_y.is_finite() && max_bar_y > min_bar_y {
+                    let spine_span = pixels.snapped_x_span(spine_x, spine_x + min_row_height);
+                    let y_span = pixels.snapped_y_span(min_bar_y, max_bar_y);
+                    frame.fill_rectangle(
+                        Point::new(spine_span.start, y_span.start),
+                        Size::new(spine_span.size, y_span.size),
+                        frame_line_color,
+                    );
+                }
+            }
+
+            // 3. VAH / VAL lines + price tags
+            let line_left = spine_x.max(bounds.x);
+            let line_right = zone_right.min(plot_right);
+            if let Some(line_span) = pixels.positive_x_span(line_left, line_right) {
+                let show_labels = line_span.size >= 75.0;
+                let label_x = line_span.start + 4.0;
+
+                if let (Some((val_price, vah_price)), Some((va_top, va_bot))) =
+                    (va_prices, va_y_bounds)
+                {
+                    let va_h = min_row_height.max(1.2);
+                    for (prefix, price_val, va_y) in [
+                        ("VAH", vah_price.to_f32_lossy(), va_top),
+                        ("VAL", val_price.to_f32_lossy(), va_bot),
+                    ] {
+                        if va_y >= plot_top && va_y <= plot_bottom {
+                            let ys = pixels.snapped_y_span(va_y - va_h * 0.5, va_y + va_h * 0.5);
+                            frame.fill_rectangle(
+                                Point::new(line_span.start, ys.start),
+                                Size::new(line_span.size, ys.size),
+                                va_line_color,
+                            );
+                            if show_labels {
+                                draw_frvp_price_tag(
+                                    frame,
+                                    label_x,
+                                    va_y,
+                                    format_frvp_price_tag(prefix, price_val),
+                                    va_line_color,
+                                    plot_right,
+                                    plot_top,
+                                    plot_bottom,
+                                );
+                            }
+                        }
+                    }
+                }
+
+                // 4. POC magenta line + price tag
+                if let Some(poc) = distribution.poc {
+                    let poc_y = map_y(poc.price);
+                    if poc_y.is_finite() && poc_y >= plot_top && poc_y <= plot_bottom {
+                        let poc_h = min_row_height.max(1.6);
+                        let ys = pixels.snapped_y_span(poc_y - poc_h * 0.5, poc_y + poc_h * 0.5);
+                        frame.fill_rectangle(
+                            Point::new(line_span.start, ys.start),
+                            Size::new(line_span.size, ys.size),
+                            poc_magenta,
+                        );
+                        if show_labels {
+                            draw_frvp_price_tag(
+                                frame,
+                                label_x,
+                                poc_y,
+                                format_frvp_price_tag("FR POC", poc.price.to_f32_lossy()),
+                                poc_magenta,
+                                plot_right,
+                                plot_top,
+                                plot_bottom,
+                            );
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     fn drawing_horizontal_line_geometry(
         &self,
         panel_id: PanelId,
@@ -544,6 +985,24 @@ impl DrawingView<'_> {
                     }
                 });
             }
+            DrawingObject::FixedRangeProfile {
+                start,
+                end,
+                extend_right,
+            } => {
+                self.draw_fixed_range_profile(
+                    frame,
+                    *start,
+                    *end,
+                    *extend_right,
+                    style,
+                    stroke,
+                    stroke_width_phys,
+                    palette,
+                    generated_accents,
+                    pixels,
+                );
+            }
             DrawingObject::HorizontalLine {
                 panel_id,
                 y_unit,
@@ -627,6 +1086,30 @@ impl DrawingView<'_> {
                         (DrawingHandleKind::BoxBottomLeft, Point::new(left, bottom)),
                     ];
                 }
+
+                vec![
+                    (DrawingHandleKind::BoxTopLeft, Point::new(left, top)),
+                    (DrawingHandleKind::BoxTopRight, Point::new(right, top)),
+                    (DrawingHandleKind::BoxBottomRight, Point::new(right, bottom)),
+                    (DrawingHandleKind::BoxBottomLeft, Point::new(left, bottom)),
+                ]
+            }
+            DrawingObject::FixedRangeProfile { start, end, .. } => {
+                if start.panel_id != end.panel_id {
+                    return Vec::new();
+                }
+
+                let Some(start_point) = self.anchor_to_overlay_point(*start) else {
+                    return Vec::new();
+                };
+                let Some(end_point) = self.anchor_to_overlay_point(*end) else {
+                    return Vec::new();
+                };
+
+                let left = start_point.x.min(end_point.x);
+                let right = start_point.x.max(end_point.x);
+                let top = start_point.y.min(end_point.y);
+                let bottom = start_point.y.max(end_point.y);
 
                 vec![
                     (DrawingHandleKind::BoxTopLeft, Point::new(left, top)),
@@ -1012,6 +1495,38 @@ impl DrawingView<'_> {
                     style.fill_color.is_some() && contains_inclusive(visible_bounds, point);
 
                 near_edge || inside_visible_fill
+            }
+            DrawingObject::FixedRangeProfile { start, end, .. } => {
+                let Some((origin, size, bounds, visible_bounds)) =
+                    self.drawing_box_geometry(*start, *end, false)
+                else {
+                    return false;
+                };
+
+                if !contains_inclusive(visible_bounds.expand(tolerance), point) {
+                    return false;
+                }
+
+                let left = origin.x;
+                let right = origin.x + size.width;
+                let top = origin.y;
+                let bottom = origin.y + size.height;
+
+                let near_edge = [
+                    (Point::new(left, top), Point::new(right, top)),
+                    (Point::new(right, top), Point::new(right, bottom)),
+                    (Point::new(right, bottom), Point::new(left, bottom)),
+                    (Point::new(left, bottom), Point::new(left, top)),
+                ]
+                .into_iter()
+                .filter_map(|(edge_start, edge_end)| {
+                    clip_segment_to_bounds(edge_start, edge_end, bounds)
+                })
+                .any(|(edge_start, edge_end)| {
+                    point_segment_distance(point, edge_start, edge_end) <= tolerance
+                });
+
+                near_edge || contains_inclusive(visible_bounds, point)
             }
             DrawingObject::HorizontalLine {
                 panel_id,

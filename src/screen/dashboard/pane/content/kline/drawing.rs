@@ -559,7 +559,10 @@ impl DrawingStyleChange {
     fn applies_to(self, object: &DrawingObject) -> bool {
         match self {
             Self::FillColor(_) | Self::FillShade(_) => {
-                matches!(object, DrawingObject::Box { .. })
+                matches!(
+                    object,
+                    DrawingObject::Box { .. } | DrawingObject::FixedRangeProfile { .. }
+                )
             }
             Self::StrokeColor(_) | Self::StrokeShade(_) | Self::StrokeWidth(_) => true,
         }
@@ -800,7 +803,10 @@ impl DrawingTools {
             !drawing.id.is_shared() && drawing.object.coordinates_match(DrawingX::default())
         });
         for drawing in &mut drawings {
-            if matches!(&drawing.object, DrawingObject::Box { .. }) {
+            if matches!(
+                &drawing.object,
+                DrawingObject::Box { .. } | DrawingObject::FixedRangeProfile { .. }
+            ) {
                 ensure_box_fill_color(&mut drawing.style);
             }
         }
@@ -906,7 +912,12 @@ impl DrawingTools {
         let editable_indices = self.selected_editable_indices();
         let editable_box_count = editable_indices
             .iter()
-            .filter(|index| matches!(self.drawings[**index].object, DrawingObject::Box { .. }))
+            .filter(|index| {
+                matches!(
+                    self.drawings[**index].object,
+                    DrawingObject::Box { .. } | DrawingObject::FixedRangeProfile { .. }
+                )
+            })
             .count();
         let editable_horizontal_line_count = editable_indices
             .iter()
@@ -945,7 +956,12 @@ impl DrawingTools {
         let boxes = editable
             .iter()
             .copied()
-            .filter(|drawing| matches!(drawing.object, DrawingObject::Box { .. }))
+            .filter(|drawing| {
+                matches!(
+                    drawing.object,
+                    DrawingObject::Box { .. } | DrawingObject::FixedRangeProfile { .. }
+                )
+            })
             .collect::<Vec<_>>();
         let horizontal_lines = editable
             .iter()
@@ -974,7 +990,8 @@ impl DrawingTools {
         }));
         let box_extend_right =
             shared_value(boxes.iter().filter_map(|drawing| match drawing.object {
-                DrawingObject::Box { extend_right, .. } => Some(extend_right),
+                DrawingObject::Box { extend_right, .. }
+                | DrawingObject::FixedRangeProfile { extend_right, .. } => Some(extend_right),
                 _ => None,
             }));
         let horizontal_line_ray =
@@ -1423,6 +1440,7 @@ impl DrawingTools {
                 DrawingTool::Cursor => style::Icon::Crosshair,
                 DrawingTool::Trendline => style::Icon::Trendline,
                 DrawingTool::Box => style::Icon::DrawingBox,
+                DrawingTool::FixedRangeProfile => style::Icon::ChartOutline,
                 DrawingTool::HorizontalLine => style::Icon::HorizontalLine,
                 DrawingTool::VerticalLine => style::Icon::VerticalLine,
                 DrawingTool::Measure => style::Icon::Ruler,
@@ -1770,6 +1788,10 @@ impl DrawingTools {
                     if let DrawingObject::Box {
                         extend_right: current,
                         ..
+                    }
+                    | DrawingObject::FixedRangeProfile {
+                        extend_right: current,
+                        ..
                     } = &mut self.drawings[index].object
                     {
                         has_compatible_drawing = true;
@@ -1866,6 +1888,21 @@ impl DrawingTools {
                     current: anchor,
                     style: settings.style_defaults.style_for(DrawingTool::Box),
                     extend_right: settings.box_extend_right,
+                });
+                self.selected_drawings.clear();
+                true
+            }
+            DrawingTool::FixedRangeProfile => {
+                if anchor.panel_id != PanelId::Main {
+                    return false;
+                }
+                self.interaction = DrawingInteraction::Drafting(DrawingDraft::FixedRangeProfile {
+                    start: anchor,
+                    current: anchor,
+                    style: settings
+                        .style_defaults
+                        .style_for(DrawingTool::FixedRangeProfile),
+                    extend_right: false,
                 });
                 self.selected_drawings.clear();
                 true

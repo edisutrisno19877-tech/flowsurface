@@ -34,6 +34,7 @@ pub enum DrawingTool {
     HorizontalLine,
     VerticalLine,
     Box,
+    FixedRangeProfile,
     Measure,
 }
 
@@ -45,7 +46,11 @@ impl DrawingTool {
     pub const fn supports_magnet(self) -> bool {
         matches!(
             self,
-            Self::Trendline | Self::Box | Self::HorizontalLine | Self::VerticalLine
+            Self::Trendline
+                | Self::Box
+                | Self::FixedRangeProfile
+                | Self::HorizontalLine
+                | Self::VerticalLine
         )
     }
 
@@ -56,6 +61,7 @@ impl DrawingTool {
             Self::HorizontalLine,
             Self::VerticalLine,
             Self::Box,
+            Self::FixedRangeProfile,
             Self::Measure,
         ]
     }
@@ -65,6 +71,7 @@ impl DrawingTool {
             Self::Cursor => "Crosshair",
             Self::Trendline => "Trendline",
             Self::Box => "Box",
+            Self::FixedRangeProfile => "Fixed Range Profile",
             Self::HorizontalLine => "Horizontal line",
             Self::VerticalLine => "Vertical line",
             Self::Measure => "Measure",
@@ -84,6 +91,11 @@ impl DrawingTool {
                 style.stroke_color = DrawingColor::accent(ThemeAccent::One, 1.0);
                 style.stroke_width = 1.2;
                 style.fill_color = Some(DrawingColor::accent(ThemeAccent::One, 0.16));
+            }
+            Self::FixedRangeProfile => {
+                style.stroke_color = DrawingColor::accent(ThemeAccent::One, 0.65);
+                style.stroke_width = 1.0;
+                style.fill_color = Some(DrawingColor::accent(ThemeAccent::One, 0.06));
             }
             Self::HorizontalLine => {
                 style.stroke_color = DrawingColor::accent(ThemeAccent::One, 1.0);
@@ -397,6 +409,7 @@ impl DrawingStyle {
 pub struct DrawingStyleDefaults {
     pub trendline: DrawingStyle,
     pub box_drawing: DrawingStyle,
+    pub fixed_range_profile: DrawingStyle,
     pub horizontal_line: DrawingStyle,
     pub vertical_line: DrawingStyle,
 }
@@ -406,6 +419,7 @@ impl Default for DrawingStyleDefaults {
         Self {
             trendline: DrawingTool::Trendline.default_style(),
             box_drawing: DrawingTool::Box.default_style(),
+            fixed_range_profile: DrawingTool::FixedRangeProfile.default_style(),
             horizontal_line: DrawingTool::HorizontalLine.default_style(),
             vertical_line: DrawingTool::VerticalLine.default_style(),
         }
@@ -417,6 +431,7 @@ impl DrawingStyleDefaults {
         match tool {
             DrawingTool::Trendline => self.trendline,
             DrawingTool::Box => self.box_drawing,
+            DrawingTool::FixedRangeProfile => self.fixed_range_profile,
             DrawingTool::HorizontalLine => self.horizontal_line,
             DrawingTool::VerticalLine => self.vertical_line,
             DrawingTool::Cursor | DrawingTool::Measure => tool.default_style(),
@@ -427,6 +442,7 @@ impl DrawingStyleDefaults {
         let stored_style = match tool {
             DrawingTool::Trendline => &mut self.trendline,
             DrawingTool::Box => &mut self.box_drawing,
+            DrawingTool::FixedRangeProfile => &mut self.fixed_range_profile,
             DrawingTool::HorizontalLine => &mut self.horizontal_line,
             DrawingTool::VerticalLine => &mut self.vertical_line,
             DrawingTool::Cursor | DrawingTool::Measure => return false,
@@ -456,6 +472,12 @@ pub enum DrawingObject {
         end: DrawingAnchor,
     },
     Box {
+        start: DrawingAnchor,
+        end: DrawingAnchor,
+        #[serde(default)]
+        extend_right: bool,
+    },
+    FixedRangeProfile {
         start: DrawingAnchor,
         end: DrawingAnchor,
         #[serde(default)]
@@ -528,13 +550,20 @@ pub enum DrawingDraft {
         style: DrawingStyle,
         extend_right: bool,
     },
+    FixedRangeProfile {
+        start: DrawingAnchor,
+        current: DrawingAnchor,
+        style: DrawingStyle,
+        extend_right: bool,
+    },
 }
 
 impl DrawingDraft {
     pub fn update_anchor(&mut self, anchor: DrawingAnchor) -> bool {
         match self {
             DrawingDraft::Trendline { start, current, .. }
-            | DrawingDraft::Box { start, current, .. } => {
+            | DrawingDraft::Box { start, current, .. }
+            | DrawingDraft::FixedRangeProfile { start, current, .. } => {
                 if anchor.panel_id != start.panel_id {
                     return false;
                 }
@@ -550,12 +579,15 @@ impl DrawingDraft {
         match self {
             Self::Trendline { .. } => DrawingTool::Trendline,
             Self::Box { .. } => DrawingTool::Box,
+            Self::FixedRangeProfile { .. } => DrawingTool::FixedRangeProfile,
         }
     }
 
     pub fn style(&self) -> DrawingStyle {
         match self {
-            Self::Trendline { style, .. } | Self::Box { style, .. } => *style,
+            Self::Trendline { style, .. }
+            | Self::Box { style, .. }
+            | Self::FixedRangeProfile { style, .. } => *style,
         }
     }
 
@@ -571,18 +603,32 @@ impl DrawingDraft {
                 extend_right,
                 ..
             } => DrawingObject::normalized_box(*start, *current, *extend_right),
+            Self::FixedRangeProfile {
+                start,
+                current,
+                extend_right,
+                ..
+            } => DrawingObject::FixedRangeProfile {
+                start: *start,
+                end: *current,
+                extend_right: *extend_right,
+            },
         }
     }
 
     pub fn panel_id(&self) -> PanelId {
         match self {
-            Self::Trendline { start, .. } | Self::Box { start, .. } => start.panel_id,
+            Self::Trendline { start, .. }
+            | Self::Box { start, .. }
+            | Self::FixedRangeProfile { start, .. } => start.panel_id,
         }
     }
 
     pub fn belongs_to_panel(&self, panel_id: PanelId) -> bool {
         match self {
-            Self::Trendline { start, current, .. } | Self::Box { start, current, .. } => {
+            Self::Trendline { start, current, .. }
+            | Self::Box { start, current, .. }
+            | Self::FixedRangeProfile { start, current, .. } => {
                 start.panel_id == panel_id || current.panel_id == panel_id
             }
         }
@@ -609,6 +655,25 @@ impl DrawingDraft {
 
                 Some((
                     DrawingObject::normalized_box(start, end, extend_right),
+                    style,
+                ))
+            }
+            Self::FixedRangeProfile {
+                start,
+                style,
+                extend_right,
+                ..
+            } => {
+                if end.panel_id != start.panel_id || !start.x.compatible(end.x) {
+                    return None;
+                }
+
+                Some((
+                    DrawingObject::FixedRangeProfile {
+                        start,
+                        end,
+                        extend_right,
+                    },
                     style,
                 ))
             }
@@ -666,6 +731,7 @@ impl DrawingObject {
         match self {
             Self::Trendline { .. } => DrawingTool::Trendline,
             Self::Box { .. } => DrawingTool::Box,
+            Self::FixedRangeProfile { .. } => DrawingTool::FixedRangeProfile,
             Self::HorizontalLine { .. } => DrawingTool::HorizontalLine,
             Self::VerticalLine { .. } => DrawingTool::VerticalLine,
         }
@@ -674,6 +740,7 @@ impl DrawingObject {
     pub fn title(&self) -> &'static str {
         match self {
             Self::Box { .. } => "Box",
+            Self::FixedRangeProfile { .. } => "Fixed Range Profile",
             Self::Trendline { .. } => "Trendline",
             Self::HorizontalLine { .. } => "Horizontal Line",
             Self::VerticalLine { .. } => "Vertical Line",
@@ -682,7 +749,9 @@ impl DrawingObject {
 
     pub fn panel_id(&self) -> Option<PanelId> {
         match self {
-            Self::Trendline { start, .. } | Self::Box { start, .. } => Some(start.panel_id),
+            Self::Trendline { start, .. }
+            | Self::Box { start, .. }
+            | Self::FixedRangeProfile { start, .. } => Some(start.panel_id),
             Self::HorizontalLine { panel_id, .. } => Some(*panel_id),
             Self::VerticalLine { .. } => None,
         }
@@ -690,7 +759,9 @@ impl DrawingObject {
 
     pub fn handle_panel_id(&self) -> Option<PanelId> {
         match self {
-            Self::Trendline { start, end } | Self::Box { start, end, .. } => {
+            Self::Trendline { start, end }
+            | Self::Box { start, end, .. }
+            | Self::FixedRangeProfile { start, end, .. } => {
                 (start.panel_id == end.panel_id).then_some(start.panel_id)
             }
             Self::HorizontalLine { panel_id, .. } => Some(*panel_id),
@@ -742,6 +813,14 @@ impl DrawingObject {
 
                 anchors
             }
+            Self::FixedRangeProfile { start, end, .. } => vec![
+                AxisLabelAnchor::X {
+                    x: start.x.min(end.x),
+                },
+                AxisLabelAnchor::X {
+                    x: start.x.max(end.x),
+                },
+            ],
             Self::HorizontalLine {
                 panel_id,
                 y_unit,
@@ -764,7 +843,9 @@ impl DrawingObject {
 
     pub fn belongs_to_panel(&self, panel_id: PanelId) -> bool {
         match self {
-            Self::Trendline { start, end } | Self::Box { start, end, .. } => {
+            Self::Trendline { start, end }
+            | Self::Box { start, end, .. }
+            | Self::FixedRangeProfile { start, end, .. } => {
                 start.panel_id == panel_id || end.panel_id == panel_id
             }
             Self::HorizontalLine {
@@ -777,7 +858,9 @@ impl DrawingObject {
 
     pub fn coordinates_match(&self, x: DrawingX) -> bool {
         match self {
-            Self::Trendline { start, end } | Self::Box { start, end, .. } => {
+            Self::Trendline { start, end }
+            | Self::Box { start, end, .. }
+            | Self::FixedRangeProfile { start, end, .. } => {
                 start.x.compatible(x) && end.x.compatible(x)
             }
             Self::HorizontalLine { x: origin, .. } | Self::VerticalLine { x: origin } => {
@@ -805,6 +888,15 @@ impl DrawingObject {
                 end,
                 extend_right,
             } => Self::Box {
+                start: shift(*start)?,
+                end: shift(*end)?,
+                extend_right: *extend_right,
+            },
+            Self::FixedRangeProfile {
+                start,
+                end,
+                extend_right,
+            } => Self::FixedRangeProfile {
                 start: shift(*start)?,
                 end: shift(*end)?,
                 extend_right: *extend_right,
@@ -841,11 +933,11 @@ impl DrawingObject {
                 (Self::Trendline { end, .. }, DrawingHandleKind::TrendlineEnd) => end.x,
                 (Self::HorizontalLine { x, .. }, DrawingHandleKind::HorizontalLineStart) => *x,
                 (
-                    Self::Box { start, end, .. },
+                    Self::Box { start, end, .. } | Self::FixedRangeProfile { start, end, .. },
                     DrawingHandleKind::BoxTopLeft | DrawingHandleKind::BoxBottomLeft,
                 ) => start.x.min(end.x),
                 (
-                    Self::Box { start, end, .. },
+                    Self::Box { start, end, .. } | Self::FixedRangeProfile { start, end, .. },
                     DrawingHandleKind::BoxTopRight | DrawingHandleKind::BoxBottomRight,
                 ) => start.x.max(end.x),
                 _ => return None,
@@ -892,8 +984,69 @@ impl DrawingObject {
                 },
                 corner,
             ) => Self::resized_box(*start, *end, *extend_right, corner, anchor),
+            (
+                Self::FixedRangeProfile {
+                    start,
+                    end,
+                    extend_right,
+                },
+                corner,
+            ) => Self::resized_fixed_range_profile(*start, *end, *extend_right, corner, anchor),
             _ => None,
         }
+    }
+
+    fn resized_fixed_range_profile(
+        start: DrawingAnchor,
+        end: DrawingAnchor,
+        extend_right: bool,
+        corner: DrawingHandleKind,
+        anchor: DrawingAnchor,
+    ) -> Option<Self> {
+        if start.panel_id != end.panel_id || anchor.panel_id != start.panel_id {
+            return None;
+        }
+        let panel_id = start.panel_id;
+        let mut left = if start.x <= end.x { start.x } else { end.x };
+        let mut right = if start.x <= end.x { end.x } else { start.x };
+        let mut top = start.y_unit.0.max(end.y_unit.0);
+        let mut bottom = start.y_unit.0.min(end.y_unit.0);
+
+        match corner {
+            DrawingHandleKind::BoxTopLeft => {
+                left = anchor.x;
+                top = anchor.y_unit.0;
+            }
+            DrawingHandleKind::BoxTopRight => {
+                right = anchor.x;
+                top = anchor.y_unit.0;
+            }
+            DrawingHandleKind::BoxBottomRight => {
+                right = anchor.x;
+                bottom = anchor.y_unit.0;
+            }
+            DrawingHandleKind::BoxBottomLeft => {
+                left = anchor.x;
+                bottom = anchor.y_unit.0;
+            }
+            DrawingHandleKind::TrendlineStart
+            | DrawingHandleKind::TrendlineEnd
+            | DrawingHandleKind::HorizontalLineStart => return None,
+        }
+
+        Some(Self::FixedRangeProfile {
+            start: DrawingAnchor {
+                panel_id,
+                x: left,
+                y_unit: YUnit(top),
+            },
+            end: DrawingAnchor {
+                panel_id,
+                x: right,
+                y_unit: YUnit(bottom),
+            },
+            extend_right,
+        })
     }
 
     fn resized_box(

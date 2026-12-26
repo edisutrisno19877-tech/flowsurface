@@ -732,12 +732,24 @@ impl MarkRenderer<'_> {
                     .color
                     .map(painting::resolve_indicator_color)
                     .unwrap_or_else(|| {
-                        self.indicators.indicator_color(
-                            Some(value_id),
-                            self.indicators.indicator_style_slot_for_output(output),
-                            palette,
-                            generated_accents,
-                        )
+                        if output.channel_id.as_str() == "cvd_candles" {
+                            let is_up = ohlc
+                                .open
+                                .zip(ohlc.close)
+                                .is_none_or(|(open, close)| close >= open);
+                            if is_up {
+                                iced::Color::from_rgb(0.14, 0.86, 0.48)
+                            } else {
+                                iced::Color::from_rgb(0.66, 0.34, 0.98)
+                            }
+                        } else {
+                            self.indicators.indicator_color(
+                                Some(value_id),
+                                self.indicators.indicator_style_slot_for_output(output),
+                                palette,
+                                generated_accents,
+                            )
+                        }
                     });
                 frame.stroke(
                     &canvas::Path::line(

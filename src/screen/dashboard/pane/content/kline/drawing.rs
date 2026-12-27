@@ -7,7 +7,7 @@ use crate::widget::chart::kline::drawing::{
     DrawingAnchor, DrawingColor, DrawingDraft, DrawingDragOperation, DrawingDragTarget,
     DrawingEntity, DrawingId, DrawingMeasure, DrawingObject, DrawingSnapshot, DrawingStyle,
     DrawingTool, DrawingX, KlineWidgetDrawingEvent, MAX_DRAWING_STROKE_WIDTH,
-    MIN_DRAWING_STROKE_WIDTH, MeasureState,
+    MIN_DRAWING_STROKE_WIDTH, MeasureState, VolumeProfileMode,
 };
 use crate::widget::{color_swatch_button, tooltip};
 use data::chart::kline::composition::{ChartComposition, PanelId};
@@ -276,6 +276,9 @@ impl DrawingState {
                 | DrawingMessage::SetSelectedDrawingStrokeWidth(_)
                 | DrawingMessage::SetHorizontalLineRay(_)
                 | DrawingMessage::SetBoxExtendRight(_)
+                | DrawingMessage::SetFrvpMode(_)
+                | DrawingMessage::ToggleSelectedLock
+                | DrawingMessage::ToggleDrawingLock(_)
                 | DrawingMessage::DeleteSelectedDrawing
                 | DrawingMessage::DeleteDrawing(_)
                 | DrawingMessage::DeleteAllDrawings),
@@ -506,6 +509,7 @@ where
 struct SelectionCapabilities {
     editable_count: usize,
     editable_box_count: usize,
+    editable_frvp_count: usize,
     editable_horizontal_line_count: usize,
 }
 
@@ -516,6 +520,10 @@ impl SelectionCapabilities {
 
     fn has_boxes(self) -> bool {
         self.editable_box_count > 0
+    }
+
+    fn has_frvp(self) -> bool {
+        self.editable_frvp_count > 0
     }
 
     fn has_horizontal_lines(self) -> bool {
@@ -533,6 +541,7 @@ struct DrawingSelectionSummary<'a> {
     fill_color: SharedValue<Option<DrawingColor>>,
     fill_shade: SharedValue<ThemeColorShade>,
     box_extend_right: SharedValue<bool>,
+    frvp_mode: SharedValue<VolumeProfileMode>,
     horizontal_line_ray: SharedValue<bool>,
 }
 
@@ -622,6 +631,9 @@ pub enum DrawingMessage {
     SelectBoxFillStyle,
     SetHorizontalLineRay(bool),
     SetBoxExtendRight(bool),
+    SetFrvpMode(VolumeProfileMode),
+    ToggleSelectedLock,
+    ToggleDrawingLock(DrawingId),
     DeleteSelectedDrawing,
     DeleteDrawing(DrawingId),
     DeleteAllDrawings,
@@ -919,6 +931,15 @@ impl DrawingTools {
                 )
             })
             .count();
+        let editable_frvp_count = editable_indices
+            .iter()
+            .filter(|index| {
+                matches!(
+                    self.drawings[**index].object,
+                    DrawingObject::FixedRangeProfile { .. }
+                )
+            })
+            .count();
         let editable_horizontal_line_count = editable_indices
             .iter()
             .filter(|index| {
@@ -932,6 +953,7 @@ impl DrawingTools {
         SelectionCapabilities {
             editable_count: editable_indices.len(),
             editable_box_count,
+            editable_frvp_count,
             editable_horizontal_line_count,
         }
     }
@@ -1004,9 +1026,15 @@ impl DrawingTools {
                     }),
             );
 
+        let frvp_mode = shared_value(boxes.iter().filter_map(|drawing| match drawing.object {
+            DrawingObject::FixedRangeProfile { mode, .. } => Some(mode),
+            _ => None,
+        }));
+
         Some(DrawingSelectionSummary {
             selected,
             capabilities,
+            frvp_mode,
             stroke_color,
             stroke_shade,
             stroke_width,
@@ -1133,6 +1161,27 @@ impl DrawingTools {
                     DrawingUpdate::None
                 }
             }
+            DrawingMessage::SetFrvpMode(mode) => {
+                if self.set_selected_frvp_mode(mode, settings) {
+                    DrawingUpdate::AtomicEdit
+                } else {
+                    DrawingUpdate::None
+                }
+            }
+            DrawingMessage::ToggleSelectedLock => {
+                if self.toggle_selected_lock() {
+                    DrawingUpdate::AtomicEdit
+                } else {
+                    DrawingUpdate::None
+                }
+            }
+            DrawingMessage::ToggleDrawingLock(id) => {
+                if self.toggle_drawing_lock(id) {
+                    DrawingUpdate::AtomicEdit
+                } else {
+                    DrawingUpdate::None
+                }
+            }
             DrawingMessage::DeleteSelectedDrawing => {
                 if self.remove_selected_drawing() {
                     DrawingUpdate::AtomicEdit
@@ -1252,6 +1301,22 @@ impl DrawingTools {
                         DrawingMessage::SetBoxExtendRight,
                         on_sidebar_message,
                     ));
+
+                if selection.capabilities.has_frvp() {
+                    let mut mode_picker = pick_list(
+                        VolumeProfileMode::ALL,
+                        selection.frvp_mode.uniform(),
+                        move |mode| on_sidebar_message(DrawingMessage::SetFrvpMode(mode)),
+                    )
+                    .padding(4)
+                    .width(146.0);
+                    if selection.frvp_mode.is_mixed() {
+                        mode_picker = mode_picker.placeholder("Mixed");
+                    }
+                    controls = controls
+                        .push(drawing_toolbar_divider())
+                        .push(mode_picker);
+                }
             } else {
                 controls = controls.push(drawing_stroke_controls(
                     theme_accents,
@@ -1275,6 +1340,27 @@ impl DrawingTools {
         }
 
         controls = controls.push(drawing_toolbar_divider());
+
+        let all_locked = !selection.selected.is_empty()
+            && selection.selected.iter().all(|drawing| drawing.locked);
+        let lock_icon = if all_locked {
+            style::Icon::Locked
+        } else {
+            style::Icon::Unlocked
+        };
+        let lock_label = if all_locked {
+            "Unlock drawing"
+        } else {
+            "Lock position (click-through)"
+        };
+        controls = controls.push(tooltip(
+            iced::widget::button(style::icon_text(lock_icon, 12))
+                .style(move |theme, status| style::button::transparent(theme, status, all_locked))
+                .padding([4, 6])
+                .on_press(on_sidebar_message(DrawingMessage::ToggleSelectedLock)),
+            Some(lock_label),
+            TooltipPosition::Top,
+        ));
 
         if selection.capabilities.has_editable() {
             controls = controls.push(
@@ -1324,6 +1410,23 @@ impl DrawingTools {
             drawing.id,
         )));
 
+        let is_locked = drawing.locked;
+        let lock_icon = if is_locked {
+            style::Icon::Locked
+        } else {
+            style::Icon::Unlocked
+        };
+        let lock_button = tooltip(
+            iced::widget::button(style::icon_text(lock_icon, 12))
+                .style(move |theme, status| style::button::transparent(theme, status, is_locked))
+                .padding([2, 6])
+                .on_press(on_sidebar_message(DrawingMessage::ToggleDrawingLock(
+                    drawing.id,
+                ))),
+            Some(if is_locked { "Unlock" } else { "Lock" }),
+            TooltipPosition::Top,
+        );
+
         let remove_button = iced::widget::button(style::icon_text(style::Icon::TrashBin, 12))
             .style(|theme, status| style::button::cancel(theme, status, false))
             .padding([2, 6]);
@@ -1336,7 +1439,7 @@ impl DrawingTools {
             )))
         };
 
-        iced::widget::row![toolbar_button, remove_button]
+        iced::widget::row![toolbar_button, lock_button, remove_button]
             .spacing(4)
             .align_y(iced::Alignment::Center)
             .width(iced::Length::Fill)
@@ -1903,6 +2006,7 @@ impl DrawingTools {
                         .style_defaults
                         .style_for(DrawingTool::FixedRangeProfile),
                     extend_right: false,
+                    mode: settings.frvp_mode,
                 });
                 self.selected_drawings.clear();
                 true
@@ -2343,6 +2447,67 @@ impl DrawingTools {
                 None
             }
         }
+    }
+
+    fn set_selected_frvp_mode(
+        &mut self,
+        mode: VolumeProfileMode,
+        settings: &mut DrawingSettings,
+    ) -> bool {
+        let mut has_frvp = false;
+        let mut changed = false;
+        for index in self.selected_editable_indices() {
+            if let DrawingObject::FixedRangeProfile { mode: current, .. } =
+                &mut self.drawings[index].object
+            {
+                has_frvp = true;
+                if *current != mode {
+                    *current = mode;
+                    changed = true;
+                }
+            }
+        }
+        if !has_frvp {
+            return false;
+        }
+        let default_changed = settings.frvp_mode != mode;
+        settings.frvp_mode = mode;
+        changed || default_changed
+    }
+
+    fn toggle_selected_lock(&mut self) -> bool {
+        if self.selected_drawings.is_empty() {
+            return false;
+        }
+        let target_locked = !self
+            .selected_drawings
+            .iter()
+            .filter_map(|id| self.drawings.iter().find(|drawing| drawing.id == *id))
+            .all(|drawing| drawing.locked);
+        let mut changed = false;
+        for id in &self.selected_drawings {
+            if let Some(drawing) = self.drawings.iter_mut().find(|d| d.id == *id) {
+                if drawing.locked != target_locked {
+                    drawing.locked = target_locked;
+                    changed = true;
+                }
+            }
+        }
+        if changed && target_locked {
+            self.clear_drag();
+        }
+        changed
+    }
+
+    fn toggle_drawing_lock(&mut self, id: DrawingId) -> bool {
+        let Some(drawing) = self.drawings.iter_mut().find(|d| d.id == id) else {
+            return false;
+        };
+        drawing.locked = !drawing.locked;
+        if drawing.locked {
+            self.clear_drag();
+        }
+        true
     }
 
     fn push_drawing(

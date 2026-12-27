@@ -46,7 +46,7 @@ pub use data::chart::kline::drawing::{
     AxisLabelAnchor, DrawingAnchor, DrawingColor, DrawingDraft, DrawingDragOperation,
     DrawingDragTarget, DrawingEntity, DrawingHandleKind, DrawingId, DrawingMeasure, DrawingObject,
     DrawingSnapshot, DrawingStyle, DrawingTool, DrawingX, KlineWidgetDrawingEvent,
-    MAX_DRAWING_STROKE_WIDTH, MIN_DRAWING_STROKE_WIDTH, MeasureState,
+    MAX_DRAWING_STROKE_WIDTH, MIN_DRAWING_STROKE_WIDTH, MeasureState, VolumeProfileMode,
 };
 
 fn iced_color(
@@ -565,6 +565,7 @@ impl DrawingView<'_> {
         start: DrawingAnchor,
         end: DrawingAnchor,
         extend_right: bool,
+        mode: VolumeProfileMode,
         style: DrawingStyle,
         stroke: canvas::Stroke<'_>,
         stroke_width_phys: i32,
@@ -632,9 +633,13 @@ impl DrawingView<'_> {
             }
             let tick_size = distribution.price_step;
 
-            // DeepCharts Mirrored Volume + Delta palette
+            // Multi-mode Volume Profile palette
             let va_orange = iced::Color::from_rgba(1.0, 0.54, 0.14, 0.78);
             let tail_yellow = iced::Color::from_rgba(0.95, 0.79, 0.22, 0.62);
+            let buy_green_va = iced::Color::from_rgba(0.14, 0.84, 0.52, 0.80);
+            let buy_green_tail = iced::Color::from_rgba(0.14, 0.84, 0.52, 0.46);
+            let sell_red_va = iced::Color::from_rgba(0.94, 0.28, 0.34, 0.80);
+            let sell_red_tail = iced::Color::from_rgba(0.94, 0.28, 0.34, 0.46);
             let delta_pos_cyan = iced::Color::from_rgba(0.16, 0.72, 1.0, 0.85);
             let delta_neg_purple = iced::Color::from_rgba(0.66, 0.34, 0.98, 0.85);
             let poc_magenta = iced::Color::from_rgba(0.98, 0.22, 0.74, 0.95);
@@ -647,7 +652,14 @@ impl DrawingView<'_> {
             let profile_width = (range_w * 0.46).clamp(16.0, 240.0).min(range_w);
             let delta_max_w = (profile_width * 0.32).max(min_row_height);
             let vol_max_w = (profile_width * 0.68).max(min_row_height);
-            let spine_x = range_left + delta_max_w;
+            let half_w = (profile_width * 0.50).max(min_row_height);
+            let spine_x = match mode {
+                VolumeProfileMode::MirroredVolumeDelta => range_left + delta_max_w,
+                VolumeProfileMode::TotalVolume | VolumeProfileMode::BuySellSplit => range_left,
+                VolumeProfileMode::BidAskMirrored | VolumeProfileMode::DeltaOnly => {
+                    range_left + half_w
+                }
+            };
 
             let map_y = |price: exchange::unit::Price| -> f32 {
                 y_offset + scene.map_primary_plot_with_anchor_f32(price.to_f32_lossy(), anchor)
@@ -719,21 +731,26 @@ impl DrawingView<'_> {
                     if coalesced > 0.0 { coalesced } else { max_qty }
                 });
                 let mut max_abs_delta = 0.0_f64;
+                let mut max_side_qty = 0.0_f64;
 
                 if let Some(rows) = rows {
                     for (y, positive, negative) in rows.rows() {
-                        let total = (positive + negative).to_f64();
-                        let abs_d = (positive.to_f64() - negative.to_f64()).abs();
+                        let p = positive.to_f64();
+                        let n = negative.to_f64();
+                        let total = p + n;
                         eff_max_qty = eff_max_qty.max(total);
-                        max_abs_delta = max_abs_delta.max(abs_d);
+                        max_abs_delta = max_abs_delta.max((p - n).abs());
+                        max_side_qty = max_side_qty.max(p.max(n));
                         row_items.push((y, rows.bucket_height, positive, negative));
                     }
                 } else {
                     for level in &distribution.levels {
                         let y = map_y(level.price);
                         let h = super::footprint::row_height(scene, level.price, tick_size, anchor);
-                        let abs_d = (level.positive_qty.to_f64() - level.negative_qty.to_f64()).abs();
-                        max_abs_delta = max_abs_delta.max(abs_d);
+                        let p = level.positive_qty.to_f64();
+                        let n = level.negative_qty.to_f64();
+                        max_abs_delta = max_abs_delta.max((p - n).abs());
+                        max_side_qty = max_side_qty.max(p.max(n));
                         row_items.push((y, h, level.positive_qty, level.negative_qty));
                     }
                 }
@@ -748,7 +765,9 @@ impl DrawingView<'_> {
                     if !y.is_finite() || row_bottom < plot_top || row_top > plot_bottom {
                         continue;
                     }
-                    let total_qty = (positive + negative).to_f64();
+                    let pos_f = positive.to_f64();
+                    let neg_f = negative.to_f64();
+                    let total_qty = pos_f + neg_f;
                     if total_qty <= 0.0 {
                         continue;
                     }
@@ -763,34 +782,127 @@ impl DrawingView<'_> {
                     let in_va = va_y_bounds.is_none_or(|(va_top, va_bot)| {
                         y >= va_top - row_height * 0.5 && y <= va_bot + row_height * 0.5
                     });
-                    let vol_color = if in_va { va_orange } else { tail_yellow };
 
-                    let vol_w = vol_max_w * (total_qty / eff_max_qty).clamp(0.0, 1.0) as f32;
-                    if vol_w > 0.0 {
-                        let v_span = pixels.snapped_x_span(spine_x, spine_x + vol_w);
-                        frame.fill_rectangle(
-                            Point::new(v_span.start, row_span.start),
-                            Size::new(v_span.size, row_span.size),
-                            vol_color,
-                        );
-                    }
-
-                    if max_abs_delta > 0.0 {
-                        let net_delta = positive.to_f64() - negative.to_f64();
-                        let delta_w =
-                            delta_max_w * (net_delta.abs() / max_abs_delta).clamp(0.0, 1.0) as f32;
-                        if delta_w >= min_row_height {
-                            let d_color = if net_delta >= 0.0 {
-                                delta_pos_cyan
-                            } else {
-                                delta_neg_purple
-                            };
-                            let d_span = pixels.snapped_x_span(spine_x - delta_w, spine_x);
-                            frame.fill_rectangle(
-                                Point::new(d_span.start, row_span.start),
-                                Size::new(d_span.size, row_span.size),
-                                d_color,
-                            );
+                    match mode {
+                        VolumeProfileMode::MirroredVolumeDelta => {
+                            let vol_color = if in_va { va_orange } else { tail_yellow };
+                            let vol_w =
+                                vol_max_w * (total_qty / eff_max_qty).clamp(0.0, 1.0) as f32;
+                            if vol_w > 0.0 {
+                                let v_span = pixels.snapped_x_span(spine_x, spine_x + vol_w);
+                                frame.fill_rectangle(
+                                    Point::new(v_span.start, row_span.start),
+                                    Size::new(v_span.size, row_span.size),
+                                    vol_color,
+                                );
+                            }
+                            if max_abs_delta > 0.0 {
+                                let net_delta = pos_f - neg_f;
+                                let delta_w = delta_max_w
+                                    * (net_delta.abs() / max_abs_delta).clamp(0.0, 1.0) as f32;
+                                if delta_w >= min_row_height {
+                                    let d_color = if net_delta >= 0.0 {
+                                        delta_pos_cyan
+                                    } else {
+                                        delta_neg_purple
+                                    };
+                                    let d_span = pixels.snapped_x_span(spine_x - delta_w, spine_x);
+                                    frame.fill_rectangle(
+                                        Point::new(d_span.start, row_span.start),
+                                        Size::new(d_span.size, row_span.size),
+                                        d_color,
+                                    );
+                                }
+                            }
+                        }
+                        VolumeProfileMode::TotalVolume => {
+                            let vol_color = if in_va { va_orange } else { tail_yellow };
+                            let vol_w =
+                                profile_width * (total_qty / eff_max_qty).clamp(0.0, 1.0) as f32;
+                            if vol_w > 0.0 {
+                                let v_span = pixels.snapped_x_span(spine_x, spine_x + vol_w);
+                                frame.fill_rectangle(
+                                    Point::new(v_span.start, row_span.start),
+                                    Size::new(v_span.size, row_span.size),
+                                    vol_color,
+                                );
+                            }
+                        }
+                        VolumeProfileMode::BuySellSplit => {
+                            let buy_color = if in_va { buy_green_va } else { buy_green_tail };
+                            let sell_color = if in_va { sell_red_va } else { sell_red_tail };
+                            let total_w =
+                                profile_width * (total_qty / eff_max_qty).clamp(0.0, 1.0) as f32;
+                            if total_w > 0.0 {
+                                let t_span = pixels.snapped_x_span(spine_x, spine_x + total_w);
+                                let sell_w =
+                                    t_span.size * (neg_f / total_qty).clamp(0.0, 1.0) as f32;
+                                let buy_w = (t_span.size - sell_w).max(0.0);
+                                if sell_w > 0.0 {
+                                    frame.fill_rectangle(
+                                        Point::new(t_span.start, row_span.start),
+                                        Size::new(sell_w, row_span.size),
+                                        sell_color,
+                                    );
+                                }
+                                if buy_w > 0.0 {
+                                    frame.fill_rectangle(
+                                        Point::new(t_span.start + sell_w, row_span.start),
+                                        Size::new(buy_w, row_span.size),
+                                        buy_color,
+                                    );
+                                }
+                            }
+                        }
+                        VolumeProfileMode::BidAskMirrored => {
+                            if max_side_qty > 0.0 {
+                                let buy_color = if in_va { buy_green_va } else { buy_green_tail };
+                                let sell_color = if in_va { sell_red_va } else { sell_red_tail };
+                                let buy_w =
+                                    half_w * (pos_f / max_side_qty).clamp(0.0, 1.0) as f32;
+                                let sell_w =
+                                    half_w * (neg_f / max_side_qty).clamp(0.0, 1.0) as f32;
+                                if buy_w >= min_row_height {
+                                    let b_span = pixels.snapped_x_span(spine_x, spine_x + buy_w);
+                                    frame.fill_rectangle(
+                                        Point::new(b_span.start, row_span.start),
+                                        Size::new(b_span.size, row_span.size),
+                                        buy_color,
+                                    );
+                                }
+                                if sell_w >= min_row_height {
+                                    let s_span = pixels.snapped_x_span(spine_x - sell_w, spine_x);
+                                    frame.fill_rectangle(
+                                        Point::new(s_span.start, row_span.start),
+                                        Size::new(s_span.size, row_span.size),
+                                        sell_color,
+                                    );
+                                }
+                            }
+                        }
+                        VolumeProfileMode::DeltaOnly => {
+                            if max_abs_delta > 0.0 {
+                                let net_delta = pos_f - neg_f;
+                                let d_w = half_w
+                                    * (net_delta.abs() / max_abs_delta).clamp(0.0, 1.0) as f32;
+                                if d_w >= min_row_height {
+                                    if net_delta >= 0.0 {
+                                        let d_span = pixels.snapped_x_span(spine_x, spine_x + d_w);
+                                        frame.fill_rectangle(
+                                            Point::new(d_span.start, row_span.start),
+                                            Size::new(d_span.size, row_span.size),
+                                            delta_pos_cyan,
+                                        );
+                                    } else {
+                                        let d_span = pixels.snapped_x_span(spine_x - d_w, spine_x);
+                                        frame.fill_rectangle(
+                                            Point::new(d_span.start, row_span.start),
+                                            Size::new(d_span.size, row_span.size),
+                                            delta_neg_purple,
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1058,12 +1170,14 @@ impl DrawingView<'_> {
                 start,
                 end,
                 extend_right,
+                mode,
             } => {
                 self.draw_fixed_range_profile(
                     frame,
                     *start,
                     *end,
                     *extend_right,
+                    *mode,
                     style,
                     stroke,
                     stroke_width_phys,
@@ -1316,7 +1430,14 @@ impl DrawingView<'_> {
         let drawing_state = &self.snapshot;
 
         for selected_drawing in drawing_state.selected_visible_drawings() {
-            self.draw_selected_drawing_handles(frame, palette, pixels, &selected_drawing.object);
+            if !selected_drawing.locked {
+                self.draw_selected_drawing_handles(
+                    frame,
+                    palette,
+                    pixels,
+                    &selected_drawing.object,
+                );
+            }
         }
 
         if let Some(draft) = drawing_state.drawing_draft {
@@ -1630,7 +1751,7 @@ impl DrawingView<'_> {
             .entities
             .iter()
             .rev()
-            .filter(|drawing| drawing.visible)
+            .filter(|drawing| drawing.visible && !drawing.locked)
             .find(|drawing| self.drawing_hit_test_object(&drawing.object, drawing.style, point))
             .map(|drawing| drawing.id)
     }
@@ -1664,7 +1785,7 @@ impl DrawingView<'_> {
         self.snapshot
             .entities
             .iter()
-            .filter(|drawing| drawing.visible)
+            .filter(|drawing| drawing.visible && !drawing.locked)
             .filter(|drawing| {
                 self.drawing_handle_points(&drawing.object)
                     .iter()

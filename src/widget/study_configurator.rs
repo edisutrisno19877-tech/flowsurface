@@ -354,6 +354,22 @@ fn kline_study_config_view<'a>(
                         VolumeProfileSchedule::VisibleRange => "of the chart width",
                         VolumeProfileSchedule::Recurring { .. } => "of each profile interval",
                     };
+                    let mode_section = study_setting(
+                        "Profile type",
+                        pick_list(
+                            data::chart::kline::drawing::VolumeProfileMode::ALL,
+                            Some(colors.mode),
+                            move |mode| KlineStudy::VolumeProfile {
+                                source,
+                                schedule,
+                                colors: colors.with_mode(mode),
+                                width_percent,
+                                opacity_percent,
+                                visible,
+                            },
+                        )
+                        .width(Length::Fill),
+                    );
                     let width_section = volume_profile_width_section(
                         width_percent,
                         reserved_area,
@@ -392,7 +408,7 @@ fn kline_study_config_view<'a>(
                         },
                     );
 
-                    column![width_section, opacity_section, color_section]
+                    column![mode_section, width_section, opacity_section, color_section]
                         .spacing(inspector::MODAL_SECTION_SPACING)
                         .into()
                 }

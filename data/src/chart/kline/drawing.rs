@@ -457,12 +457,45 @@ impl DrawingStyleDefaults {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum VolumeProfileMode {
+    #[default]
+    MirroredVolumeDelta,
+    TotalVolume,
+    BuySellSplit,
+    BidAskMirrored,
+    DeltaOnly,
+}
+
+impl VolumeProfileMode {
+    pub const ALL: &'static [Self] = &[
+        Self::MirroredVolumeDelta,
+        Self::TotalVolume,
+        Self::BuySellSplit,
+        Self::BidAskMirrored,
+        Self::DeltaOnly,
+    ];
+}
+
+impl std::fmt::Display for VolumeProfileMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MirroredVolumeDelta => f.write_str("Mirrored Vol+Delta"),
+            Self::TotalVolume => f.write_str("Total Volume"),
+            Self::BuySellSplit => f.write_str("Buy / Sell Split"),
+            Self::BidAskMirrored => f.write_str("Bid / Ask Mirrored"),
+            Self::DeltaOnly => f.write_str("Delta Only"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DrawingSettings {
     pub style_defaults: DrawingStyleDefaults,
     pub horizontal_line_ray: bool,
     pub box_extend_right: bool,
+    pub frvp_mode: VolumeProfileMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -482,6 +515,8 @@ pub enum DrawingObject {
         end: DrawingAnchor,
         #[serde(default)]
         extend_right: bool,
+        #[serde(default)]
+        mode: VolumeProfileMode,
     },
     HorizontalLine {
         panel_id: PanelId,
@@ -555,6 +590,7 @@ pub enum DrawingDraft {
         current: DrawingAnchor,
         style: DrawingStyle,
         extend_right: bool,
+        mode: VolumeProfileMode,
     },
 }
 
@@ -607,11 +643,13 @@ impl DrawingDraft {
                 start,
                 current,
                 extend_right,
+                mode,
                 ..
             } => DrawingObject::FixedRangeProfile {
                 start: *start,
                 end: *current,
                 extend_right: *extend_right,
+                mode: *mode,
             },
         }
     }
@@ -662,6 +700,7 @@ impl DrawingDraft {
                 start,
                 style,
                 extend_right,
+                mode,
                 ..
             } => {
                 if end.panel_id != start.panel_id || !start.x.compatible(end.x) {
@@ -673,6 +712,7 @@ impl DrawingDraft {
                         start,
                         end,
                         extend_right,
+                        mode,
                     },
                     style,
                 ))
@@ -896,10 +936,12 @@ impl DrawingObject {
                 start,
                 end,
                 extend_right,
+                mode,
             } => Self::FixedRangeProfile {
                 start: shift(*start)?,
                 end: shift(*end)?,
                 extend_right: *extend_right,
+                mode: *mode,
             },
             Self::HorizontalLine {
                 panel_id,
@@ -989,9 +1031,17 @@ impl DrawingObject {
                     start,
                     end,
                     extend_right,
+                    mode,
                 },
                 corner,
-            ) => Self::resized_fixed_range_profile(*start, *end, *extend_right, corner, anchor),
+            ) => Self::resized_fixed_range_profile(
+                *start,
+                *end,
+                *extend_right,
+                *mode,
+                corner,
+                anchor,
+            ),
             _ => None,
         }
     }
@@ -1000,6 +1050,7 @@ impl DrawingObject {
         start: DrawingAnchor,
         end: DrawingAnchor,
         extend_right: bool,
+        mode: VolumeProfileMode,
         corner: DrawingHandleKind,
         anchor: DrawingAnchor,
     ) -> Option<Self> {
@@ -1046,6 +1097,7 @@ impl DrawingObject {
                 y_unit: YUnit(bottom),
             },
             extend_right,
+            mode,
         })
     }
 

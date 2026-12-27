@@ -1,5 +1,6 @@
 use super::{MAX_PROFILE_PRICE_ROWS, StudyDataSource};
 use crate::chart::Basis;
+use crate::chart::kline::drawing::VolumeProfileMode;
 use crate::chart::kline::poc::{NPoc, PocLineTracker, PocProfile, PointOfControl};
 use crate::config::theme::{ThemeColor, ThemeColorRole, ThemeColorShade};
 use exchange::{
@@ -95,6 +96,8 @@ pub struct VolumeProfileColorConfig {
     pub show_poc: bool,
     #[serde(default = "default_show_volume_profile_npoc")]
     pub show_npoc: bool,
+    #[serde(default)]
+    pub mode: VolumeProfileMode,
 }
 
 impl Default for VolumeProfileColorConfig {
@@ -112,6 +115,7 @@ impl VolumeProfileColorConfig {
             filled_poc: ThemeColor::new(ThemeColorRole::Neutral, ThemeColorShade::Strong),
             show_poc: false,
             show_npoc: true,
+            mode: VolumeProfileMode::MirroredVolumeDelta,
         }
     }
 
@@ -166,6 +170,10 @@ impl VolumeProfileColorConfig {
 
     pub const fn with_show_npoc(self, show_npoc: bool) -> Self {
         Self { show_npoc, ..self }
+    }
+
+    pub const fn with_mode(self, mode: VolumeProfileMode) -> Self {
+        Self { mode, ..self }
     }
 }
 
